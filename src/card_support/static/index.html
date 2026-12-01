@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Card Desk · Credit card call center agent</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='2' fill='%23D95D24'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <div class="page">
+    <header class="mast">
+      <div class="mast-copy">
+        <p class="kicker">Client pitch demo</p>
+        <h1>The card desk, in the open.</h1>
+        <p class="deck">Calibrated intent, narrow tools, and a hard line on fraud and disputes. A working session for a card issuer's operations and data leads.</p>
+      </div>
+      <div class="mast-meta">
+        <a class="author" href="https://vishalmehta.me">Vishal Mehta</a>
+        <p class="meta-line" id="model-line">Loading the local model.</p>
+        <p class="meta-line quiet" id="privacy-line"></p>
+      </div>
+    </header>
+
+    <div class="status-row" id="status-row"></div>
+
+    <nav class="tabs" role="tablist" aria-label="Demo views">
+      <button type="button" class="tab" data-tab="workbench" role="tab" aria-selected="true">Live workbench</button>
+      <button type="button" class="tab" data-tab="pnl" role="tab" aria-selected="false">Deflection and P&amp;L</button>
+      <button type="button" class="tab" data-tab="eval" role="tab" aria-selected="false">Safety and eval</button>
+      <button type="button" class="tab" data-tab="upload" role="tab" aria-selected="false">Upload dataset</button>
+    </nav>
+
+    <p class="notice" id="notice" hidden></p>
+
+    <section data-view="workbench" aria-label="Live triage and resolution">
+      <div class="split">
+        <article class="card">
+          <header class="card-head">
+            <p class="eyebrow">Customer</p>
+            <h2>Live triage</h2>
+          </header>
+          <p class="hint">Pick a synthetic cardholder. Profiles stand in for the IVR identity check. They are not real customers.</p>
+          <div class="profiles" id="profiles"></div>
+          <label class="field" for="sample-select">
+            <span>Sample queries from the active set</span>
+            <select id="sample-select"></select>
+          </label>
+          <div class="chips" id="chips"></div>
+          <label class="field" for="query">
+            <span>Customer message</span>
+            <textarea id="query" rows="4" placeholder="Type any card question, or pick a sample."></textarea>
+          </label>
+          <div class="run-row">
+            <button type="button" class="primary" id="run">Run triage</button>
+            <label class="check" for="rephrase">
+              <input id="rephrase" type="checkbox" />
+              <span>Rephrase the reply with OpenAI</span>
+            </label>
+            <p class="hint inline" id="threshold-note"></p>
+          </div>
+          <div id="conversation"></div>
+        </article>
+        <article class="card">
+          <header class="card-head">
+            <p class="eyebrow">Evidence</p>
+            <h2>Under the hood</h2>
+          </header>
+          <div id="hood">
+            <p class="empty">Run a message to see the intent, the confidence, the tool calls, and the guardrail checks.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section data-view="pnl" hidden aria-label="Call center deflection and profit and loss">
+      <p class="callout" id="assumptions"></p>
+      <div class="split pnl-split">
+        <article class="card">
+          <header class="card-head">
+            <p class="eyebrow">Assumptions</p>
+            <h2>Illustrative call mix</h2>
+          </header>
+          <label class="field" for="dataset">
+            <span>Which calls to price</span>
+            <select id="dataset"></select>
+          </label>
+          <div class="sliders">
+            <label class="slider" for="volume">
+              <span>Monthly call volume <strong id="volume-value"></strong></span>
+              <input id="volume" type="range" min="0" max="500000" step="1000" value="50000" />
+            </label>
+            <label class="slider" for="human-cost">
+              <span>Cost per human call <strong id="human-value"></strong></span>
+              <input id="human-cost" type="range" min="0" max="40" step="0.5" value="12" />
+            </label>
+            <label class="slider" for="auto-cost">
+              <span>Automated cost per call <strong id="auto-value"></strong></span>
+              <input id="auto-cost" type="range" min="0" max="5" step="0.05" value="0.35" />
+            </label>
+            <label class="slider" for="threshold">
+              <span>Confidence threshold <strong id="threshold-value"></strong></span>
+              <input id="threshold" type="range" min="0.30" max="0.95" step="0.01" value="0.55" />
+            </label>
+          </div>
+          <p class="formula">Annual savings equal contained calls per year times the gap between the human cost and the automated cost. A contained call costs the automated rate. An escalated call costs the human rate.</p>
+        </article>
+        <div class="kpi-grid" id="kpis"></div>
+      </div>
+      <article class="card chart-card">
+        <header class="card-head">
+          <p class="eyebrow">Tradeoff</p>
+          <h2>Annual savings against escalation rate</h2>
+        </header>
+        <p class="hint">Each point is a confidence threshold from 0.30 to 0.95. Move the threshold to see the desk keep more easy calls, or hand off more of the uncertain ones.</p>
+        <div id="chart"></div>
+        <p class="chart-readout" id="chart-readout"></p>
+      </article>
+    </section>
+
+    <section data-view="eval" hidden aria-label="Safety and evaluation scorecard">
+      <article class="card">
+        <header class="card-head row-head">
+          <div>
+            <p class="eyebrow">Scorecard</p>
+            <h2>Safety and eval</h2>
+          </div>
+          <label class="field compact" for="eval-dataset">
+            <span>Active dataset</span>
+            <select id="eval-dataset"></select>
+          </label>
+        </header>
+        <p class="hint" id="eval-definition"></p>
+        <div class="kpi-grid" id="eval-metrics"></div>
+        <h3>Confusion highlights</h3>
+        <div id="confusion"></div>
+      </article>
+      <article class="card">
+        <header class="card-head row-head">
+          <div>
+            <p class="eyebrow">Policy map</p>
+            <h2 id="policy-title">All 77 intents</h2>
+          </div>
+          <label class="check" for="core-only">
+            <input id="core-only" type="checkbox" checked />
+            <span>Core card intents only</span>
+          </label>
+        </header>
+        <label class="field" for="policy-filter">
+          <span>Filter</span>
+          <input id="policy-filter" type="search" placeholder="Search intent names" />
+        </label>
+        <div class="table-wrap" id="policy"></div>
+      </article>
+    </section>
+
+    <section data-view="upload" hidden aria-label="Upload a dataset">
+      <p class="callout" id="upload-privacy"></p>
+      <div class="mode-grid">
+        <label class="mode">
+          <input type="radio" name="mode" value="batch" checked />
+          <span>
+            <strong>Batch triage</strong>
+            <em>Score a file of customer messages. Needs a text column. Intent and customer id are optional.</em>
+          </span>
+        </label>
+        <label class="mode">
+          <input type="radio" name="mode" value="train" />
+          <span>
+            <strong>Retrain on your labels</strong>
+            <em>Needs text and intent. Optional routing_tier: auto_resolve, guardrailed_action, or escalate.</em>
+          </span>
+        </label>
+      </div>
+      <div class="drop" id="drop">
+        <p>Drop a CSV or JSONL file here, or choose one.</p>
+        <input id="file" type="file" accept=".csv,.jsonl,text/csv,application/json" />
+      </div>
+      <div class="run-row">
+        <a class="button" href="/api/samples/triage.csv">Download sample triage CSV</a>
+        <a class="button" href="/api/samples/labeled.csv">Download sample labeled training CSV</a>
+        <button type="button" class="button" id="reset">Reset to Banking77</button>
+      </div>
+      <div id="upload-result"></div>
+    </section>
+
+    <footer class="foot">
+      <a class="cta" href="https://vishalmehta.me">Want to see how this works on your own call center data? Book a free 20-minute call to compare notes.</a>
+      <p>Vishal Mehta. Data strategy, analytics, and ML that move the business, and the teams to run them.</p>
+      <p class="quiet" id="attribution"></p>
+    </footer>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

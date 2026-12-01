@@ -1,0 +1,64 @@
+{
+  "dataset": "PolyAI Banking77",
+  "attribution": "Banking77 by PolyAI, licensed CC BY 4.0. Train and test CSV files are fetched from the PolyAI task-specific-datasets repository.",
+  "train_rows": 10003,
+  "test_rows": 3080,
+  "labels": 77,
+  "accuracy": 0.905195,
+  "macro_f1": 0.905465,
+  "brier": 0.137833,
+  "high_risk_recall": 0.979688,
+  "high_risk_support": 640,
+  "high_risk_caught": 627,
+  "threshold": 0.55,
+  "temperature": 0.7,
+  "word_features": 3500,
+  "char_features": 4500,
+  "model": "Word and character TF-IDF, L2 logistic regression, temperature scaling",
+  "policy_version": "2026.12.1",
+  "confusion_highlights": [
+    {
+      "true_intent": "virtual_card_not_working",
+      "true_title": "Virtual card not working",
+      "pred_intent": "get_disposable_virtual_card",
+      "pred_title": "Get disposable virtual card",
+      "count": 5
+    },
+    {
+      "true_intent": "card_arrival",
+      "true_title": "Card arrival",
+      "pred_intent": "card_delivery_estimate",
+      "pred_title": "Card delivery estimate",
+      "count": 4
+    },
+    {
+      "true_intent": "fiat_currency_support",
+      "true_title": "Fiat currency support",
+      "pred_intent": "exchange_via_app",
+      "pred_title": "Exchange via app",
+      "count": 4
+    },
+    {
+      "true_intent": "why_verify_identity",
+      "true_title": "Why verify identity",
+      "pred_intent": "unable_to_verify_identity",
+      "pred_title": "Unable to verify identity",
+      "count": 4
+    },
+    {
+      "true_intent": "unable_to_verify_identity",
+      "true_title": "Unable to verify identity",
+      "pred_intent": "why_verify_identity",
+      "pred_title": "Why verify identity",
+      "count": 4
+    },
+    {
+      "true_intent": "top_up_failed",
+      "true_title": "Top up failed",
+      "pred_intent": "top_up_reverted",
+      "pred_title": "Top up reverted",
+      "count": 4
+    }
+  ],
+  "trained_at": "2026-12-01T21:41:04+00:00"
+}

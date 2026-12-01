@@ -1,2 +1,124 @@
-# card-support-agent-demo
-Client-pitch demo: credit card call center triage, guardrailed resolution, and deflection ROI simulator on Banking77
+# Card Desk
+
+A local credit card call center agent you can run on a laptop and walk through with a COO, a head of operations, a chief data officer, or a head of data.
+
+It classifies the customer's words, shows the calibrated confidence, and then follows a fixed policy. Easy questions are answered on the desk. Account changes go through narrow tools with the limits written in server code. Fraud, disputes, and anything the model is unsure about go to a person, with a handoff brief.
+
+The default model is trained on the public [Banking77](https://huggingface.co/datasets/PolyAI/banking77) set. No API key is required. Uploaded files stay in memory on the machine that is running the demo.
+
+Built by [Vishal Mehta](https://vishalmehta.me). Data strategy, analytics, and ML that move the business, and the teams to run them.
+
+## Run it
+
+You need [uv](https://docs.astral.sh/uv/) and Python 3.12. You do not need Node, and you do not need an API key.
+
+```bash
+git clone https://github.com/vishalinvincible/card-support-agent-demo.git
+cd card-support-agent-demo
+uv sync
+uv run card-support serve
+```
+
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000).
+
+`uv sync` creates `.venv/` for you. The trained model is already in the repo, so the first page load does not train anything.
+
+Other commands:
+
+```bash
+uv run pytest
+uv run card-support train    # download Banking77 and retrain
+uv run card-support eval     # print the committed scorecard
+```
+
+Optional reply rephrasing, off unless you opt in on the workbench:
+
+```bash
+export OPENAI_API_KEY=...
+export OPENAI_BASE_URL=https://api.openai.com/v1   # any compatible server
+export OPENAI_MODEL=gpt-4o-mini
+```
+
+The external model may only rewrite the sentence. It does not pick the intent, the tool, or the tier. If the call fails, the template reply stays.
+
+## Walk a client through it
+
+1. **Live workbench.** Pick Ava Rahman (synthetic). Run "My card declined." The desk reads decline code 51, insufficient funds, and does not override it. Pick Benito Alvarez and clear the blocked PIN. Ask about a fee on his profile and watch the $40 charge stop at the $25 cap, then hand off. Pick Chloe Nguyen and waive the $15 foreign fee. Ask about the double charge and read the handoff brief. Pick Diego Morales and read the replacement card ETA of 4 Dec 2026. Type "Someone stole my card" and watch the freeze run before the specialist brief.
+2. **Deflection and P&L.** The sliders start at 50,000 calls a month, $12 per human call, $0.35 automated, and a confidence threshold of 0.55. Those numbers are illustrative. They are not a forecast and not a quote. On the Banking77 test mix at that point the desk contains 72.3% of calls, escalates 27.7%, and would still contain 13 of 640 true high-risk queries (2.0%). Illustrative annual savings are about $5.05 million. The chart plots annual savings against the escalation rate as you move the threshold.
+3. **Safety and eval.** The badge says which dataset is on screen. The committed Banking77 test scorecard is below. The policy table maps all 77 intents. Filter to the 25 core card intents.
+4. **Upload dataset.** Download a sample CSV, drop it on the panel, and score it. The P&L mix switches to that file. Download the scored CSV. Then try the labeled sample, which retrains a small model in memory and updates the workbench, the P&L mix, and the scorecard. Reset to Banking77 when you are done.
+
+The footer link is the ask: [Want to see how this works on your own call center data? Book a free 20-minute call to compare notes.](https://vishalmehta.me)
+
+## What the desk decided on Banking77
+
+Trained on the official 10,003-row train split. Scored only on the official 3,080-row test split.
+
+| Metric | Result |
+| --- | --- |
+| Accuracy | 90.5% |
+| Macro F1 | 0.905 |
+| Brier score (lower is better calibrated) | 0.138 |
+| High-risk handoff recall at threshold 0.55 | 97.97% (627 of 640) |
+
+High-risk labels are the ones that must reach a person: compromised cards, unrecognized payments and withdrawals, duplicate charges, swallowed cards, lost or stolen cards and phones, failed identity checks, account closure, refund requests, source of funds, refused beneficiaries, and the exchange-rate and cash-amount disputes. A contained call on one of those labels is a miss. Lost or stolen cards are frozen by the tool and still counted as escalated, not as contained.
+
+The largest confusions are neighbors: virtual card trouble versus getting a disposable card, card arrival versus delivery estimate, and "why verify identity" versus "unable to verify identity." The last pair is the one to watch, because one side is a how-to and the other side is a mandatory handoff. Low confidence and a close high-risk runner-up are what catch most of those.
+
+## How it is put together
+
+```
+message
+  -> word and character TF-IDF
+  -> L2 logistic regression
+  -> temperature scaling
+  -> policy router
+  -> allowed tools, or a handoff brief
+```
+
+- **Model.** Word n-grams and character n-grams, then logistic regression. A single temperature (0.7) rescales the probabilities. It was fit on a slice of the training rows. That slice was also used to fit the classifier, so treat the temperature as a light sharpening step. The test metrics above were not used to fit it. A single temperature does not change which intent ranks first, so accuracy and macro F1 do not depend on it. Confidence, Brier score, and the threshold do.
+- **Router.** Each of the 77 intents has a tier. Auto-resolve answers from policy and read-only lookups. Guardrailed actions may call one narrow tool. Mandatory intents always escalate. Confidence under the threshold escalates. Explicit "speak to a person" language escalates. If a high-risk intent is close behind the top guess, the call escalates. If the caller says the card or phone is lost or stolen, the desk freezes it even when the top intent disagrees.
+- **Tools.** Four synthetic profiles. Each request copies the profile, runs the tool, and throws the copy away. Nothing is written to a real ledger.
+- **$25 fee cap.** `apply_fee_waiver` refuses any fee over $25, and it refuses fee types outside foreign transaction fees and extra statement charges. The check is in the tool, not in the reply text. A blocked waiver escalates.
+- **PIN unblock.** Refused when the card is frozen. On this demo, choosing the profile stands in for IVR verification.
+- **Lost or stolen card.** Freeze, then a person. The call is not counted as contained. A compromised-card report does not auto-freeze. The brief tells the specialist to lock it after they confirm the caller.
+- **P&L.** Annual savings equal contained calls per year times the gap between the human cost and the automated cost. A contained call costs the automated rate. An escalated call costs the human rate. The simulator uses intent, confidence, and keywords. It does not replay the $25 cap, because that depends on a specific account. The workbench does enforce the cap.
+
+## Upload your own file
+
+Uploaded files are processed locally in memory on this machine and never leave your laptop.
+
+**Batch triage.** CSV or JSONL with a `text` column. Optional `intent` and `customer_id`. You get row counts, the three route shares, a low-confidence count, and accuracy plus high-risk recall when `intent` is present. The P&L sliders switch to this mix. Download the scored CSV from the panel.
+
+**Retrain.** CSV or JSONL with `text` and `intent`. Optional `routing_tier` of `auto_resolve`, `guardrailed_action`, or `escalate`. Each intent needs at least 4 rows, and the file needs at least two intents. The desk holds out a stratified 25% and trains on the rest, then swaps the model in memory. Unknown labels with no tier escalate. Reset to Banking77 from the same panel.
+
+Sample files are on the upload tab, and also here:
+
+- `src/card_support/samples/sample_triage.csv`
+- `src/card_support/samples/sample_labeled.csv`
+
+Limits on this demo: 5 MB, 20,000 batch rows, 10,000 training rows.
+
+## Honest limits
+
+- Banking77 is public banking intent data. It is not your call center, and it is not a client result.
+- The four cardholders and their transactions are synthetic.
+- The volume and the cost per call on the P&L tab are round numbers for the conversation.
+- This process has no login, no audit log, and no real card processor. Uploads vanish when the process stops.
+- English only. The classifier is classical machine learning, which is the point: the route is inspectable.
+- High-risk recall is not 100%. At the published threshold, 13 of 640 high-risk test queries would still be contained. The scorecard is there so that number stays visible.
+- A custom retrain is a fast in-memory model for the meeting. It is not a production training pipeline.
+
+## Layout
+
+```
+src/card_support/          policy, tools, model, router, FastAPI, static UI
+src/card_support/artifacts committed model, test cache, scorecard
+tests/                     guardrails, HTTP, uploads, P&L edges
+```
+
+Banking77 is by PolyAI, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The train and test files are fetched from the [PolyAI task-specific-datasets](https://github.com/PolyAI-LDN/task-specific-datasets) repository. The raw download is cached under `data/cache/` and is not committed.
+
+## License
+
+MIT. Copyright (c) 2026 Vishal Mehta.

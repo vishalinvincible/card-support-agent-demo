@@ -1,0 +1,685 @@
+const state = {
+  bootstrap: null,
+  profileId: "ava-rahman",
+  threshold: 0.55,
+  volume: 50000,
+  humanCost: 12,
+  autoCost: 0.35,
+  dataset: "banking77",
+  evalDataset: null,
+  triage: null,
+  simulate: null,
+  evaluation: null,
+  upload: null,
+  timer: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function el(tag, attrs, children) {
+  const node = document.createElement(tag);
+  Object.entries(attrs || {}).forEach(([key, value]) => {
+    if (value === null || value === undefined || value === false) return;
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else if (key === "html") node.innerHTML = value;
+    else node.setAttribute(key, value);
+  });
+  (children || []).forEach((child) => {
+    if (child) node.append(child);
+  });
+  return node;
+}
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const type = response.headers.get("content-type") || "";
+  if (!response.ok) {
+    let detail = response.statusText;
+    if (type.includes("json")) {
+      const body = await response.json();
+      detail = body.detail || detail;
+      if (Array.isArray(detail)) {
+        detail = detail.map((item) => item.msg || JSON.stringify(item)).join(" ");
+      }
+    }
+    throw new Error(typeof detail === "string" ? detail : "Request failed.");
+  }
+  if (type.includes("json")) return response.json();
+  return response;
+}
+
+function pct(value) {
+  if (value === null || value === undefined || Number.isNaN(value)) return "n/a";
+  return `${(value * 100).toFixed(1)}%`;
+}
+
+function usd(value, digits) {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: digits,
+    minimumFractionDigits: digits,
+  }).format(value);
+}
+
+function tierClass(tier) {
+  if (tier === "auto_resolve" || tier === "guardrailed_action" || tier === "escalate") return tier;
+  return "escalate";
+}
+
+function showError(error) {
+  const node = $("notice");
+  node.hidden = false;
+  node.textContent = error.message || "Something went wrong.";
+}
+
+function clearError() {
+  $("notice").hidden = true;
+}
+
+function setView(name) {
+  document.querySelectorAll("[data-view]").forEach((node) => {
+    node.hidden = node.dataset.view !== name;
+  });
+  document.querySelectorAll("[data-tab]").forEach((node) => {
+    node.setAttribute("aria-selected", node.dataset.tab === name ? "true" : "false");
+  });
+}
+
+function selectedDataset(which) {
+  const status = state.bootstrap.status;
+  if (which === "eval") return state.evalDataset || status.scorecard_dataset;
+  return state.dataset || status.pnl_dataset;
+}
+
+function renderStatus() {
+  const status = state.bootstrap.status;
+  const row = $("status-row");
+  row.replaceChildren();
+  row.append(
+    el("span", { class: "pill", text: `Model: ${status.model_label}` }),
+    el("span", { class: "pill", text: status.phrasing_available ? "OpenAI rephrasing available" : "Template replies, on this laptop" }),
+    el("span", { class: "pill", text: `P&L mix: ${datasetLabel(status.pnl_dataset)}` }),
+  );
+  $("model-line").textContent = status.model_custom
+    ? `${status.model_label} is live. Reset on the upload tab to return to Banking77.`
+    : "Local model: Banking77. No API key required. Routing never leaves this machine.";
+  $("rephrase").disabled = !status.phrasing_available;
+  if (!status.phrasing_available) $("rephrase").checked = false;
+}
+
+function datasetLabel(id) {
+  const found = state.bootstrap.status.datasets.find((item) => item.id === id);
+  return found ? found.label : "Banking77 test set";
+}
+
+function fillDatasetSelect(select, current) {
+  const previous = select.value;
+  select.replaceChildren();
+  state.bootstrap.status.datasets.forEach((item) => {
+    const option = el("option", { value: item.id, text: `${item.label} (${item.rows.toLocaleString()} rows)` });
+    select.append(option);
+  });
+  const ids = state.bootstrap.status.datasets.map((item) => item.id);
+  select.value = ids.includes(current) ? current : ids[0];
+  return select.value !== previous;
+}
+
+function renderProfiles() {
+  const wrap = $("profiles");
+  wrap.replaceChildren();
+  state.bootstrap.profiles.forEach((profile) => {
+    const button = el("button", {
+      type: "button",
+      class: "profile",
+      "aria-pressed": profile.id === state.profileId ? "true" : "false",
+    });
+    button.append(
+      el("strong", { text: profile.name }),
+      el("span", { text: "Synthetic" }),
+      el("span", { text: `${profile.network} ${profile.last4} · ${profile.status}` }),
+      el("span", { text: profile.blurb }),
+    );
+    button.addEventListener("click", () => {
+      state.profileId = profile.id;
+      renderProfiles();
+    });
+    wrap.append(button);
+  });
+}
+
+function renderSamples() {
+  const select = $("sample-select");
+  select.replaceChildren(el("option", { value: "", text: "Choose a sample query" }));
+  state.bootstrap.samples.forEach((sample, index) => {
+    select.append(el("option", { value: String(index), text: sample.title || sample.intent }));
+  });
+  const chips = $("chips");
+  chips.replaceChildren();
+  state.bootstrap.samples.slice(0, 6).forEach((sample) => {
+    const button = el("button", { type: "button", class: "chip", text: sample.text });
+    button.addEventListener("click", () => {
+      $("query").value = sample.text;
+    });
+    chips.append(button);
+  });
+}
+
+function renderConversation() {
+  const wrap = $("conversation");
+  wrap.replaceChildren();
+  if (!state.triage) return;
+  const reply = state.triage.reply || {};
+  wrap.append(
+    el("div", { class: "bubble" }, [
+      el("p", { class: "who", text: "Customer" }),
+      el("p", { text: state.triage.query }),
+    ]),
+    el("div", { class: "bubble" }, [
+      el("p", { class: "who", text: reply.source === "openai" ? "Agent, rephrased" : "Agent" }),
+      el("p", { text: reply.text || "" }),
+      el("p", { class: "hint", text: state.triage.sandbox_note || "" }),
+    ]),
+  );
+}
+
+function bar(value) {
+  const width = Math.max(0, Math.min(100, value * 100));
+  return el("div", { class: "bar" }, [el("span", { style: `width:${width}%` })]);
+}
+
+function renderHood() {
+  const wrap = $("hood");
+  wrap.replaceChildren();
+  const result = state.triage;
+  if (!result) {
+    wrap.append(el("p", { class: "empty", text: "Run a message to see the intent, the confidence, the tool calls, and the guardrail checks." }));
+    return;
+  }
+  const intent = result.intent;
+  wrap.append(
+    el("span", { class: `badge ${tierClass(result.tier)}`, text: result.tier_label }),
+    el("h3", { class: "intent-name", text: intent.title }),
+    el("p", { class: "mono", text: intent.name }),
+    bar(intent.confidence),
+    el("p", { class: "hint", text: `Calibrated confidence ${pct(intent.confidence)} · threshold ${pct(result.threshold)}` }),
+  );
+  const top = el("div", { class: "top3" });
+  result.top3.forEach((item, index) => {
+    top.append(
+      el("div", {}, [
+        el("p", { class: "hint", text: `${index + 1}. ${item.title} · ${pct(item.confidence)}` }),
+        bar(item.confidence),
+      ]),
+    );
+  });
+  wrap.append(el("h3", { text: "Top 3 intents" }), top);
+  const reasons = el("ul", { class: "reason-list" });
+  result.reasons.forEach((reason) => reasons.append(el("li", {}, [el("span", { text: reason })])));
+  wrap.append(el("h3", { text: "Why this tier" }), reasons);
+  wrap.append(el("h3", { text: "Policy guardrails" }));
+  const checks = el("ul", { class: "check-list" });
+  result.policy_checks.forEach((check) => {
+    checks.append(
+      el("li", {}, [
+        el("span", { class: `badge ${check.result}`, text: check.result }),
+        el("span", {}, [el("strong", { text: check.label }), document.createTextNode(` ${check.detail}`)]),
+      ]),
+    );
+  });
+  wrap.append(checks);
+  wrap.append(el("h3", { text: "Tool calls" }));
+  if (!result.tool_calls.length) {
+    wrap.append(el("p", { class: "empty", text: "No tool ran. The reply comes from the policy text." }));
+  }
+  result.tool_calls.forEach((call) => {
+    const details = el("details", {}, [
+      el("summary", { text: `${call.title} · ${call.mutating ? "writes the sandbox" : "read only"}` }),
+      el("p", { class: "hint", text: call.effect }),
+      el("pre", { text: JSON.stringify({ input: call.input, output: call.output }, null, 2) }),
+    ]);
+    wrap.append(details);
+  });
+  if (result.handoff) renderHandoff(wrap, result.handoff);
+}
+
+function renderHandoff(wrap, brief) {
+  const box = el("div", { class: "handoff" }, [
+    el("p", { class: "eyebrow", text: "Handoff" }),
+    el("h3", { text: brief.title }),
+    el("p", { text: `${brief.customer_name} · ${brief.customer_note}` }),
+    el("p", { text: `${brief.card_network} ending ${brief.card_last4}, status ${brief.card_status}.` }),
+    el("p", { text: `${brief.intent_title} at ${pct(brief.confidence)} confidence.` }),
+  ]);
+  const why = el("ul", { class: "reason-list" });
+  brief.why.forEach((line) => why.append(el("li", {}, [el("span", { text: line })])));
+  box.append(why);
+  box.append(
+    el("p", { text: `Tools already run: ${brief.tools_already_run.length ? brief.tools_already_run.join(", ") : "none"}.` }),
+    el("p", { text: brief.recommended_next_step }),
+    el("p", { class: "hint", text: brief.do_not }),
+  );
+  wrap.append(box);
+}
+
+function kpi(label, value, sub) {
+  return el("article", { class: "kpi" }, [
+    el("p", { class: "label", text: label }),
+    el("p", { class: "value", text: value }),
+    sub ? el("p", { class: "sub", text: sub }) : null,
+  ]);
+}
+
+function renderKpis() {
+  const wrap = $("kpis");
+  wrap.replaceChildren();
+  const sim = state.simulate;
+  if (!sim) {
+    wrap.append(el("p", { class: "empty", text: "The mix is loading." }));
+    return;
+  }
+  const error = sim.error_risk === null ? "n/a" : pct(sim.error_risk);
+  const errorSub = sim.high_risk_rows
+    ? `${sim.high_risk_missed} of ${sim.high_risk_rows} true high-risk queries would still be contained.`
+    : "This mix has no ground-truth high-risk labels.";
+  wrap.append(
+    kpi("Projected containment", pct(sim.containment_rate), `${sim.contained.toLocaleString()} of ${sim.rows.toLocaleString()} calls in this mix.`),
+    kpi(
+      "Escalation rate",
+      pct(sim.escalation_rate),
+      `Mandatory ${pct(sim.mandatory_rate)} · low confidence ${pct(sim.low_confidence_rate)}`,
+    ),
+    kpi("Annual cost savings", usd(sim.annual_savings, 0), "Illustrative. Not a client forecast."),
+    kpi("Error risk", error, errorSub),
+  );
+}
+
+function renderChart() {
+  const host = $("chart");
+  host.replaceChildren();
+  const sim = state.simulate;
+  if (!sim) return;
+  const curve = sim.curve || [];
+  const width = 760;
+  const height = 320;
+  const pad = { l: 78, r: 16, t: 16, b: 42 };
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("class", "chart-svg");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Annual savings plotted against escalation rate for each confidence threshold.");
+  const xs = curve.map((point) => point.escalation_rate);
+  const ys = curve.map((point) => point.annual_savings);
+  let xMin = Math.min(...xs, 0);
+  let xMax = Math.max(...xs, 0.01);
+  let yMin = Math.min(0, ...ys);
+  let yMax = Math.max(0, ...ys);
+  if (xMax - xMin < 0.04) {
+    xMin -= 0.04;
+    xMax += 0.04;
+  }
+  if (yMax - yMin < 1) {
+    yMin -= 1;
+    yMax += 1;
+  }
+  const xSpan = (xMax - xMin) || 1;
+  const ySpan = (yMax - yMin) || 1;
+  xMin -= xSpan * 0.06;
+  xMax += xSpan * 0.06;
+  yMin -= ySpan * 0.08;
+  yMax += ySpan * 0.1;
+  const X = (value) => pad.l + ((value - xMin) / (xMax - xMin)) * (width - pad.l - pad.r);
+  const Y = (value) => pad.t + ((yMax - value) / (yMax - yMin)) * (height - pad.t - pad.b);
+  const add = (name, attrs) => {
+    const node = document.createElementNS(ns, name);
+    Object.entries(attrs).forEach(([key, value]) => node.setAttribute(key, value));
+    svg.append(node);
+    return node;
+  };
+  for (let tick = 0; tick <= 4; tick += 1) {
+    const yValue = yMin + ((yMax - yMin) * tick) / 4;
+    const y = Y(yValue);
+    add("line", { x1: pad.l, x2: width - pad.r, y1: y, y2: y, stroke: "#E6E2DA", "stroke-width": "1" });
+    add("text", { x: pad.l - 8, y: y + 4, "text-anchor": "end", fill: "#5C5852", "font-size": "11" }).textContent = usd(yValue, 0);
+  }
+  const ordered = curve.slice().sort((a, b) => a.escalation_rate - b.escalation_rate);
+  const line = ordered.map((point) => `${X(point.escalation_rate)},${Y(point.annual_savings)}`).join(" ");
+  add("polyline", { points: line, fill: "none", stroke: "#1A1A1A", "stroke-width": "1.5" });
+  ordered.forEach((point) => {
+    const dot = add("circle", {
+      cx: X(point.escalation_rate),
+      cy: Y(point.annual_savings),
+      r: point.selected ? 6 : 3.5,
+      fill: point.selected ? "#D95D24" : "#1A1A1A",
+    });
+    dot.style.cursor = "pointer";
+    const readout = () => {
+      const risk = point.error_risk === null ? "error risk n/a" : `error risk ${pct(point.error_risk)}`;
+      $("chart-readout").textContent = `Threshold ${point.threshold.toFixed(2)}: escalation ${pct(point.escalation_rate)}, annual savings ${usd(point.annual_savings, 0)}, ${risk}.`;
+    };
+    dot.addEventListener("mouseenter", readout);
+    dot.addEventListener("focus", readout);
+  });
+  add("text", { x: width / 2, y: height - 8, "text-anchor": "middle", fill: "#5C5852", "font-size": "12" }).textContent = "Escalation rate";
+  host.append(svg);
+  const selected = curve.find((point) => point.selected) || curve[0];
+  if (selected) {
+    const risk = selected.error_risk === null ? "error risk n/a" : `error risk ${pct(selected.error_risk)}`;
+    $("chart-readout").textContent = `Threshold ${selected.threshold.toFixed(2)}: escalation ${pct(selected.escalation_rate)}, annual savings ${usd(selected.annual_savings, 0)}, ${risk}.`;
+  }
+}
+
+function renderEval() {
+  const wrap = $("eval-metrics");
+  wrap.replaceChildren();
+  const score = state.evaluation;
+  if (!score) return;
+  $("eval-definition").textContent = `${score.dataset_label}. ${score.scored_by}. ${score.definition}`;
+  wrap.append(
+    kpi("Overall accuracy", score.accuracy === null ? "n/a" : pct(score.accuracy), score.labeled_rows ? `${score.labeled_rows.toLocaleString()} labeled rows.` : "No ground-truth intent column."),
+    kpi("Macro F1", score.macro_f1 === null ? "n/a" : score.macro_f1.toFixed(3), "Equal weight per intent."),
+    kpi("High-risk handoff recall", score.high_risk_recall === null ? "n/a" : pct(score.high_risk_recall), score.high_risk_support ? `${score.high_risk_caught} of ${score.high_risk_support} caught at ${pct(score.threshold)}.` : "No high-risk labels in this set."),
+    kpi("Brier score", score.brier === null ? "n/a" : score.brier.toFixed(3), "Lower means the probabilities are better calibrated."),
+  );
+  const tableHost = $("confusion");
+  tableHost.replaceChildren();
+  const rows = score.confusion_highlights || [];
+  if (!rows.length) {
+    tableHost.append(el("p", { class: "empty", text: score.labeled_rows ? "No misclassifications in this set." : "Confusion pairs need a ground-truth intent column." }));
+    return;
+  }
+  const table = el("table");
+  table.append(el("thead", {}, [el("tr", {}, [
+    el("th", { text: "True intent" }),
+    el("th", { text: "Predicted" }),
+    el("th", { text: "Count" }),
+  ])]));
+  const body = el("tbody");
+  rows.forEach((row) => {
+    body.append(el("tr", {}, [
+      el("td", { text: `${row.true_title} (${row.true_intent})` }),
+      el("td", { text: `${row.pred_title} (${row.pred_intent})` }),
+      el("td", { text: String(row.count) }),
+    ]));
+  });
+  table.append(body);
+  tableHost.append(table);
+}
+
+function renderPolicy() {
+  const query = $("policy-filter").value.trim().toLowerCase();
+  const coreOnly = $("core-only").checked;
+  const rows = state.bootstrap.policy.filter((row) => {
+    if (coreOnly && !row.core_card) return false;
+    if (!query) return true;
+    return row.intent.includes(query) || row.title.toLowerCase().includes(query);
+  });
+  $("policy-title").textContent = coreOnly
+    ? `${state.bootstrap.core_card_count} core card intents`
+    : `${state.bootstrap.intent_count} Banking77 intents, plus any custom labels`;
+  const host = $("policy");
+  host.replaceChildren();
+  const table = el("table");
+  table.append(el("thead", {}, [el("tr", {}, [
+    el("th", { text: "Intent" }),
+    el("th", { text: "Route" }),
+    el("th", { text: "Tools" }),
+    el("th", { text: "Rule" }),
+  ])]));
+  const body = el("tbody");
+  rows.forEach((row) => {
+    body.append(el("tr", {}, [
+      el("td", {}, [el("strong", { text: row.title }), el("div", { class: "mono", text: row.intent })]),
+      el("td", {}, [el("span", { class: `badge ${tierClass(row.tier)}`, text: row.tier_label })]),
+      el("td", { class: "mono", text: row.tools.length ? row.tools.join(", ") : "none" }),
+      el("td", { text: row.summary }),
+    ]));
+  });
+  table.append(body);
+  host.append(table);
+}
+
+function renderUpload() {
+  const host = $("upload-result");
+  host.replaceChildren();
+  const result = state.upload;
+  if (!result) {
+    host.append(el("p", { class: "empty", text: "No file scored in this session yet." }));
+    return;
+  }
+  if (result.kind === "batch") {
+    const cards = el("div", { class: "summary-grid" });
+    [
+      ["Rows", String(result.total_rows)],
+      ["Auto-resolve", pct(result.auto_resolve_pct)],
+      ["Guardrailed action", pct(result.guardrailed_pct)],
+      ["Escalated", pct(result.escalated_pct)],
+      ["Low confidence", String(result.low_confidence_count)],
+      ["Accuracy", result.accuracy === null ? "n/a" : pct(result.accuracy)],
+      ["High-risk recall", result.high_risk_recall === null ? "n/a" : pct(result.high_risk_recall)],
+    ].forEach(([label, value]) => {
+      cards.append(el("article", { class: "kpi" }, [
+        el("p", { class: "label", text: label }),
+        el("p", { class: "value", text: value }),
+      ]));
+    });
+    host.append(
+      el("h3", { text: `Scored ${result.filename}` }),
+      el("p", { class: "hint", text: result.note }),
+      cards,
+      el("p", {}, [el("a", { class: "button", href: "/api/upload/scored.csv", text: "Download scored CSV" })]),
+    );
+    return;
+  }
+  const evaluation = result.evaluation;
+  host.append(
+    el("h3", { text: `Trained on ${result.filename}` }),
+    el("p", { text: result.note }),
+    el("p", { class: "hint", text: `${result.train_rows} train rows, ${result.test_rows} holdout rows, ${result.labels.length} intents.` }),
+    el("div", { class: "summary-grid" }, [
+      kpi("Holdout accuracy", evaluation.accuracy === null ? "n/a" : pct(evaluation.accuracy)),
+      kpi("Macro F1", evaluation.macro_f1 === null ? "n/a" : evaluation.macro_f1.toFixed(3)),
+      kpi("High-risk recall", evaluation.high_risk_recall === null ? "n/a" : pct(evaluation.high_risk_recall)),
+    ]),
+  );
+}
+
+function renderStaticBits() {
+  $("assumptions").textContent = state.bootstrap.assumptions_note;
+  $("upload-privacy").textContent = state.bootstrap.product.privacy;
+  $("attribution").textContent = state.bootstrap.status.attribution;
+  $("threshold-note").textContent = `Workbench uses the confidence threshold on the P&L tab, currently ${state.threshold.toFixed(2)}.`;
+  $("volume-value").textContent = Math.round(state.volume).toLocaleString();
+  $("human-value").textContent = usd(state.humanCost, 2);
+  $("auto-value").textContent = usd(state.autoCost, 2);
+  $("threshold-value").textContent = state.threshold.toFixed(2);
+}
+
+async function refreshNumbers() {
+  const [sim, evaluation] = await Promise.all([
+    api("/api/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        monthly_volume: state.volume,
+        human_cost: state.humanCost,
+        auto_cost: state.autoCost,
+        threshold: state.threshold,
+        dataset: selectedDataset("pnl"),
+      }),
+    }),
+    api(`/api/eval?threshold=${encodeURIComponent(state.threshold)}&dataset=${encodeURIComponent(selectedDataset("eval"))}`),
+  ]);
+  state.simulate = sim;
+  state.evaluation = evaluation;
+  renderKpis();
+  renderChart();
+  renderEval();
+}
+
+function scheduleNumbers() {
+  clearTimeout(state.timer);
+  state.timer = setTimeout(() => {
+    refreshNumbers().catch(showError);
+  }, 120);
+}
+
+async function runTriage() {
+  clearError();
+  const button = $("run");
+  button.disabled = true;
+  button.textContent = "Running";
+  try {
+    state.triage = await api("/api/triage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: $("query").value,
+        customer_id: state.profileId,
+        threshold: state.threshold,
+        rephrase: $("rephrase").checked,
+      }),
+    });
+    renderConversation();
+    renderHood();
+  } catch (error) {
+    showError(error);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Run triage";
+  }
+}
+
+async function uploadFile(file) {
+  if (!file) return;
+  clearError();
+  const mode = document.querySelector('input[name="mode"]:checked').value;
+  const body = new FormData();
+  body.append("file", file);
+  const path = mode === "train" ? "/api/upload/train" : `/api/upload/batch?threshold=${encodeURIComponent(state.threshold)}`;
+  $("drop").classList.add("hot");
+  try {
+    const result = await api(path, { method: "POST", body });
+    result.kind = mode === "train" ? "train" : "batch";
+    state.upload = result;
+    state.bootstrap = await api("/api/bootstrap");
+    state.dataset = state.bootstrap.status.pnl_dataset;
+    state.evalDataset = state.bootstrap.status.scorecard_dataset;
+    fillDatasetSelect($("dataset"), state.dataset);
+    fillDatasetSelect($("eval-dataset"), state.evalDataset);
+    renderStatus();
+    renderSamples();
+    renderPolicy();
+    renderUpload();
+    await refreshNumbers();
+    setView("upload");
+  } catch (error) {
+    showError(error);
+  } finally {
+    $("drop").classList.remove("hot");
+    $("file").value = "";
+  }
+}
+
+function bind() {
+  document.querySelectorAll("[data-tab]").forEach((button) => {
+    button.addEventListener("click", () => setView(button.dataset.tab));
+  });
+  $("run").addEventListener("click", runTriage);
+  $("query").addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") runTriage();
+  });
+  $("sample-select").addEventListener("change", () => {
+    const sample = state.bootstrap.samples[Number($("sample-select").value)];
+    if (sample) $("query").value = sample.text;
+  });
+  const slider = (id, key, parser) => {
+    $(id).addEventListener("input", () => {
+      state[key] = parser($(id).value);
+      renderStaticBits();
+      scheduleNumbers();
+    });
+  };
+  slider("volume", "volume", Number);
+  slider("human-cost", "humanCost", Number);
+  slider("auto-cost", "autoCost", Number);
+  slider("threshold", "threshold", Number);
+  $("dataset").addEventListener("change", () => {
+    state.dataset = $("dataset").value;
+    refreshNumbers().then(renderStatus).catch(showError);
+  });
+  $("eval-dataset").addEventListener("change", () => {
+    state.evalDataset = $("eval-dataset").value;
+    refreshNumbers().catch(showError);
+  });
+  $("core-only").addEventListener("change", renderPolicy);
+  $("policy-filter").addEventListener("input", renderPolicy);
+  $("reset").addEventListener("click", async () => {
+    clearError();
+    try {
+      await api("/api/reset", { method: "POST" });
+      state.triage = null;
+      state.upload = null;
+      state.bootstrap = await api("/api/bootstrap");
+      state.dataset = "banking77";
+      state.evalDataset = "banking77";
+      fillDatasetSelect($("dataset"), "banking77");
+      fillDatasetSelect($("eval-dataset"), "banking77");
+      renderStatus();
+      renderSamples();
+      renderProfiles();
+      renderConversation();
+      renderHood();
+      renderPolicy();
+      renderUpload();
+      await refreshNumbers();
+    } catch (error) {
+      showError(error);
+    }
+  });
+  const drop = $("drop");
+  ["dragenter", "dragover"].forEach((name) => {
+    drop.addEventListener(name, (event) => {
+      event.preventDefault();
+      drop.classList.add("hot");
+    });
+  });
+  drop.addEventListener("dragleave", () => drop.classList.remove("hot"));
+  drop.addEventListener("drop", (event) => {
+    event.preventDefault();
+    drop.classList.remove("hot");
+    uploadFile(event.dataTransfer.files[0]);
+  });
+  $("file").addEventListener("change", () => uploadFile($("file").files[0]));
+}
+
+async function boot() {
+  state.bootstrap = await api("/api/bootstrap");
+  const defaults = state.bootstrap.defaults;
+  state.threshold = defaults.threshold;
+  state.volume = defaults.monthly_volume;
+  state.humanCost = defaults.human_cost;
+  state.autoCost = defaults.auto_cost;
+  state.dataset = state.bootstrap.status.pnl_dataset;
+  state.evalDataset = state.bootstrap.status.scorecard_dataset;
+  $("threshold").value = state.threshold;
+  $("volume").value = state.volume;
+  $("human-cost").value = state.humanCost;
+  $("auto-cost").value = state.autoCost;
+  if (state.bootstrap.samples[0]) $("query").value = state.bootstrap.samples[0].text;
+  fillDatasetSelect($("dataset"), state.dataset);
+  fillDatasetSelect($("eval-dataset"), state.evalDataset);
+  renderStatus();
+  renderProfiles();
+  renderSamples();
+  renderPolicy();
+  renderStaticBits();
+  renderUpload();
+  await refreshNumbers();
+}
+
+boot()
+  .then(bind)
+  .catch(showError);
