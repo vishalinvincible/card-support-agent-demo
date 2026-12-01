@@ -23,6 +23,10 @@ class TriageRequest(BaseModel):
     rephrase: bool = False
 
 
+class ConversationRequest(BaseModel):
+    customer_id: str = "ava-rahman"
+
+
 class SimulateRequest(BaseModel):
     monthly_volume: float = 50_000
     human_cost: float = 12
@@ -50,6 +54,14 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     @app.post("/api/triage")
     def triage(body: TriageRequest) -> dict:
         return _call(lambda: app.state.engine.triage(body.text, body.customer_id, body.threshold, body.rephrase))
+
+    @app.get("/api/conversation")
+    def conversation(customer_id: str = Query(...)) -> dict:
+        return _call(lambda: app.state.engine.conversation(customer_id))
+
+    @app.post("/api/conversation/reset")
+    def reset_conversation(body: ConversationRequest) -> dict:
+        return _call(lambda: app.state.engine.reset_conversation(body.customer_id))
 
     @app.post("/api/simulate")
     def simulate(body: SimulateRequest) -> dict:

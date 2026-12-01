@@ -19,6 +19,30 @@ from card_support.policy import (
 from card_support.replies import build_handoff, build_reply
 from card_support.tools import ESCALATE_WHEN_BLOCKED, MUTATING_TOOLS, TOOL_TITLES, run_tool
 
+SANDBOX_NOTE = (
+    "In-memory synthetic sandbox on this laptop. "
+    "Changes last for this chat only. Nothing real is modified. "
+    "New conversation restores the starting profile."
+)
+
+_DELIVERY_INTENTS = frozenset(
+    {
+        "card_about_to_expire",
+        "card_arrival",
+        "card_delivery_estimate",
+        "getting_spare_card",
+        "order_physical_card",
+    }
+)
+_FEE_INTENTS = frozenset(
+    {
+        "card_payment_fee_charged",
+        "extra_charge_on_statement",
+        "transfer_fee_charged",
+    }
+)
+_PIN_INTENTS = frozenset({"change_pin", "pin_blocked"})
+
 
 @dataclass
 class Prediction:
@@ -247,18 +271,121 @@ def _route_checks(route: RouteDecision, threshold: float) -> list[dict]:
     return checks
 
 
+def _empty_prior() -> dict:
+    return {
+        "turn_index": 0,
+        "prior_topics": [],
+        "prior_intents": [],
+        "mutations": [],
+        "prior_escalated": False,
+    }
+
+
+def conversation_signals(route: RouteDecision, tool_calls: list[dict], profile: dict) -> dict:
+    """What this turn should remember for the next message in the same chat."""
+    names = {call["name"] for call in tool_calls}
+    topics: list[str] = []
+
+    def add(topic: str) -> None:
+        if topic not in topics:
+            topics.append(topic)
+
+    if "get_delivery_status" in names or route.intent in _DELIVERY_INTENTS:
+        add("delivery")
+    if "get_decline_details" in names or route.intent.startswith("declined_"):
+        add("decline")
+    if "lookup_fees" in names or "apply_fee_waiver" in names or route.intent in _FEE_INTENTS:
+        add("fee")
+    if "unblock_pin" in names or route.intent in _PIN_INTENTS:
+        add("pin")
+    if "freeze_card" in names or route.intent == "lost_or_stolen_card":
+        add("freeze")
+    if "start_passcode_reset" in names or route.intent == "passcode_forgotten":
+        add("passcode")
+    if "cancel_pending_transfer" in names or "get_transfer_status" in names or route.intent in {
+        "cancel_transfer",
+        "pending_transfer",
+    }:
+        add("transfer")
+
+    offers: list[str] = []
+    delivery = _find_output(tool_calls, "get_delivery_status")
+    if (
+        "delivery" in topics
+        and not route.escalated
+        and delivery
+        and not delivery.get("replacement_in_flight")
+        and not delivery.get("frozen")
+        and not profile["card"].get("frozen")
+    ):
+        offers.append("freeze_if_lost")
+    if "fee" in topics and not route.escalated and _open_eligible_fee(tool_calls):
+        offers.append("waive_fee")
+    if (
+        "pin" in topics
+        and not route.escalated
+        and profile["card"].get("pin_blocked")
+        and not profile["card"].get("frozen")
+    ):
+        offers.append("unblock_pin")
+    return {"topics": topics, "offers": offers, "mutations": _turn_mutations(tool_calls)}
+
+
+def _find_output(tool_calls: list[dict], name: str) -> dict | None:
+    for call in tool_calls:
+        if call["name"] == name:
+            return call["output"]
+    return None
+
+
+def _open_eligible_fee(tool_calls: list[dict]) -> bool:
+    waiver = _find_output(tool_calls, "apply_fee_waiver")
+    if waiver and waiver.get("applied"):
+        return False
+    fees = _find_output(tool_calls, "lookup_fees")
+    if not fees:
+        return False
+    for fee in fees.get("fees") or []:
+        if not fee.get("waived") and fee.get("type_eligible") and fee.get("within_cap"):
+            return True
+    return False
+
+
+def _turn_mutations(tool_calls: list[dict]) -> list[str]:
+    done: list[str] = []
+    for call in tool_calls:
+        name = call["name"]
+        output = call["output"]
+        if name == "apply_fee_waiver" and output.get("applied"):
+            done.append(name)
+        elif name == "unblock_pin" and output.get("unblocked"):
+            done.append(name)
+        elif name == "freeze_card" and output.get("frozen") and not output.get("already_frozen"):
+            done.append(name)
+        elif name == "freeze_wallet" and output.get("wallet_frozen"):
+            done.append(name)
+        elif name == "cancel_pending_transfer" and output.get("cancelled"):
+            done.append(name)
+        elif name == "start_passcode_reset" and output.get("started"):
+            done.append(name)
+    return done
+
+
 def resolve_turn(
     prediction: Prediction,
     profile: dict,
     text: str,
     threshold: float,
     overrides: dict[str, str] | None = None,
+    prior: dict | None = None,
+    context_note: str | None = None,
+    keyword_text: str | None = None,
 ) -> dict:
     route = decide(
         prediction.intent,
         prediction.confidence,
         prediction.top3,
-        text,
+        keyword_text if keyword_text is not None else text,
         threshold,
         overrides,
     )
@@ -297,6 +424,10 @@ def resolve_turn(
 
     reasons = list(route.reasons)
     reason_codes = list(route.reason_codes)
+    if context_note:
+        reasons.insert(0, context_note)
+        if "conversation_context" not in reason_codes:
+            reason_codes.insert(0, "conversation_context")
     escalated = route.escalated
     if blocked_upgrade and "tool_guardrail" not in reason_codes:
         escalated = True
@@ -319,8 +450,10 @@ def resolve_turn(
         margin_intent=route.margin_intent,
         keywords=flags,
     )
-    reply = build_reply(profile, final, tool_calls)
+    remembered = prior or _empty_prior()
+    reply = build_reply(profile, final, tool_calls, remembered)
     handoff = build_handoff(profile, final, tool_calls, threshold) if escalated else None
+    signals = conversation_signals(final, tool_calls, profile)
     return {
         "query": text,
         "tier": tier,
@@ -347,5 +480,8 @@ def resolve_turn(
             for name, score in prediction.top3
         ],
         "threshold": threshold,
-        "sandbox_note": "Tools ran on a per-request copy of the synthetic profile. Nothing was saved.",
+        "offers": signals["offers"],
+        "topics": signals["topics"],
+        "mutations": signals["mutations"],
+        "sandbox_note": SANDBOX_NOTE,
     }

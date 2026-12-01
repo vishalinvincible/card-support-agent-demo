@@ -23,11 +23,12 @@ from card_support.dataset import ATTRIBUTION
 from card_support.metrics import high_risk_recall, multiclass_brier, score_classification
 from card_support.model import fit_intent_model, load_model
 from card_support.paths import artifact_dir, samples_dir
+from card_support.context import interpret_followup
 from card_support.phrasing import maybe_rephrase, phrasing_available
 from card_support.policy import CORE_CARD_INTENTS, POLICIES, TIER_LABELS, intent_title, is_high_risk, policy_catalog, policy_for
 from card_support.profiles import get_profile, list_profiles, public_profile
 from card_support.records import ScoredRow
-from card_support.routing import decide, resolve_turn
+from card_support.routing import SANDBOX_NOTE, Prediction, decide, resolve_turn
 from card_support.simulate import project, route_stats, threshold_curve, validate_pnl
 from card_support.uploads import UploadError, parse_upload, require_batch_limit, validate_training_rows
 
@@ -74,6 +75,7 @@ class Engine:
             self.model_custom = False
             self.model_label = "Banking77"
             self.model_filename = None
+            self.sessions = {}
         return self.status()
 
     def status(self) -> dict:
@@ -183,29 +185,137 @@ class Engine:
             )
         return rows
 
+    def _session(self, customer_id: str) -> dict:
+        try:
+            fresh = get_profile(customer_id)
+        except KeyError as exc:
+            raise ValueError(str(exc)) from exc
+        session = self.sessions.get(customer_id)
+        if session is None:
+            session = {"sandbox": fresh, "turns": [], "memory": [], "seq": 0}
+            self.sessions[customer_id] = session
+        return session
+
+    def _prior(self, memory: list[dict]) -> dict:
+        topics: list[str] = []
+        mutations: list[str] = []
+        intents: list[str] = []
+        for item in memory:
+            intents.append(item["intent"])
+            for topic in item.get("topics") or []:
+                if topic not in topics:
+                    topics.append(topic)
+            mutations.extend(item.get("mutations") or [])
+        return {
+            "turn_index": len(memory),
+            "prior_topics": topics,
+            "prior_intents": intents,
+            "mutations": mutations,
+            "prior_escalated": any(item.get("escalated") for item in memory),
+        }
+
+    def conversation(self, customer_id: str) -> dict:
+        try:
+            fresh = get_profile(customer_id)
+        except KeyError as exc:
+            raise ValueError(str(exc)) from exc
+        with self.lock:
+            session = self.sessions.get(customer_id)
+            if session is None:
+                profile = public_profile(fresh)
+                turns: list[dict] = []
+            else:
+                profile = public_profile(session["sandbox"])
+                turns = list(session["turns"])
+        return {
+            "customer_id": customer_id,
+            "profile": profile,
+            "sandbox_note": SANDBOX_NOTE,
+            "turns": turns,
+        }
+
+    def reset_conversation(self, customer_id: str) -> dict:
+        try:
+            get_profile(customer_id)
+        except KeyError as exc:
+            raise ValueError(str(exc)) from exc
+        with self.lock:
+            self.sessions.pop(customer_id, None)
+        return self.conversation(customer_id)
+
     def triage(self, text: str, customer_id: str, threshold: float, rephrase: bool) -> dict:
         message = (text or "").strip()
         if not message:
             raise ValueError("Enter a customer message.")
         _volume, _human, _auto, threshold_n = validate_pnl(0, 0, 0, threshold)
         try:
-            profile = get_profile(customer_id)
+            get_profile(customer_id)
         except KeyError as exc:
             raise ValueError(str(exc)) from exc
         with self.lock:
             model = self.model
             overrides = dict(self.overrides)
         prediction = model.predict_one(message)
-        result = resolve_turn(prediction, profile, message, threshold_n, overrides)
-        facts = {
-            "tier": result["tier"],
-            "intent": result["intent"]["name"],
-            "tools": [call["output"] for call in result["tool_calls"]],
-        }
-        phrased = maybe_rephrase(result["reply"], facts, rephrase)
-        result["reply"] = phrased
-        result["profile"] = public_profile(profile)
-        result["model_label"] = self.status()["model_label"]
+        with self.lock:
+            session = self._session(customer_id)
+            history = [dict(item) for item in session["memory"]]
+            follow = interpret_followup(message, history, prediction, threshold_n)
+            if follow is not None:
+                adjusted = Prediction(follow.intent, follow.confidence, [(follow.intent, follow.confidence)])
+                keyword_text = f"{message}{follow.keyword_suffix}"
+                context_note = (
+                    f"{follow.note} The classifier alone had "
+                    f"{intent_title(prediction.intent)} at {prediction.confidence:.0%}."
+                )
+                context = {
+                    "applied": True,
+                    "note": context_note,
+                    "classifier_intent": prediction.intent,
+                    "classifier_title": intent_title(prediction.intent),
+                    "classifier_confidence": prediction.confidence,
+                    "classifier_top3": [
+                        {"name": name, "title": intent_title(name), "confidence": score}
+                        for name, score in prediction.top3
+                    ],
+                }
+            else:
+                adjusted = prediction
+                keyword_text = message
+                context_note = None
+                context = {"applied": False}
+            result = resolve_turn(
+                adjusted,
+                session["sandbox"],
+                message,
+                threshold_n,
+                overrides,
+                prior=self._prior(history),
+                context_note=context_note,
+                keyword_text=keyword_text,
+            )
+            session["seq"] += 1
+            result["turn_id"] = f"{customer_id}-{session['seq']}"
+            result["turn_index"] = session["seq"] - 1
+            result["context"] = context
+            result["profile"] = public_profile(session["sandbox"])
+            result["model_label"] = self.model_label
+            facts = {
+                "tier": result["tier"],
+                "intent": result["intent"]["name"],
+                "tools": [call["output"] for call in result["tool_calls"]],
+                "turn_index": result["turn_index"],
+            }
+            result["reply"] = maybe_rephrase(result["reply"], facts, rephrase)
+            session["memory"].append(
+                {
+                    "intent": result["intent"]["name"],
+                    "offers": list(result["offers"]),
+                    "topics": list(result["topics"]),
+                    "mutations": list(result["mutations"]),
+                    "escalated": result["escalated"],
+                }
+            )
+            session["turns"].append(result)
         return result
 
     def simulate(

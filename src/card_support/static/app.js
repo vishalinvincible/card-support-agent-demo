@@ -7,7 +7,8 @@ const state = {
   autoCost: 0.35,
   dataset: "banking77",
   evalDataset: null,
-  triage: null,
+  threads: {},
+  sending: false,
   simulate: null,
   evaluation: null,
   upload: null,
@@ -126,10 +127,39 @@ function fillDatasetSelect(select, current) {
   return select.value !== previous;
 }
 
+function threadFor(id) {
+  if (!state.threads[id]) {
+    state.threads[id] = { turns: [], activeId: null, profile: null, loaded: false, epoch: 0 };
+  }
+  return state.threads[id];
+}
+
+function shownProfile(profile) {
+  const live = state.threads[profile.id] && state.threads[profile.id].profile;
+  if (!live) return profile;
+  return {
+    ...profile,
+    status: live.status || profile.status,
+    frozen: live.frozen,
+    pin_blocked: live.pin_blocked,
+    network: live.network || profile.network,
+    last4: live.last4 || profile.last4,
+  };
+}
+
+function activeTurn() {
+  const thread = state.threads[state.profileId];
+  if (!thread || !thread.turns.length) return null;
+  return thread.turns.find((turn) => turn.turn_id === thread.activeId) || thread.turns[thread.turns.length - 1];
+}
+
 function renderProfiles() {
   const wrap = $("profiles");
   wrap.replaceChildren();
   state.bootstrap.profiles.forEach((profile) => {
+    const live = shownProfile(profile);
+    const thread = state.threads[profile.id];
+    const count = thread ? thread.turns.length : 0;
     const button = el("button", {
       type: "button",
       class: "profile",
@@ -138,12 +168,11 @@ function renderProfiles() {
     button.append(
       el("strong", { text: profile.name }),
       el("span", { text: "Synthetic" }),
-      el("span", { text: `${profile.network} ${profile.last4} · ${profile.status}` }),
-      el("span", { text: profile.blurb }),
+      el("span", { text: `${live.network} ${live.last4} · ${live.status}` }),
+      el("span", { text: count ? `${profile.blurb} · ${count} in this chat` : profile.blurb }),
     );
     button.addEventListener("click", () => {
-      state.profileId = profile.id;
-      renderProfiles();
+      selectProfile(profile.id);
     });
     wrap.append(button);
   });
@@ -161,27 +190,59 @@ function renderSamples() {
     const button = el("button", { type: "button", class: "chip", text: sample.text });
     button.addEventListener("click", () => {
       $("query").value = sample.text;
+      $("query").focus();
     });
     chips.append(button);
   });
 }
 
-function renderConversation() {
+function renderConversation(scroll) {
   const wrap = $("conversation");
+  const thread = threadFor(state.profileId);
+  const profile = state.bootstrap.profiles.find((item) => item.id === state.profileId);
+  const name = profile ? profile.name : "this cardholder";
   wrap.replaceChildren();
-  if (!state.triage) return;
-  const reply = state.triage.reply || {};
-  wrap.append(
-    el("div", { class: "bubble" }, [
+  if (!thread.turns.length && !state.sending) {
+    wrap.append(el("p", {
+      class: "empty",
+      text: `No messages with ${name} yet. Ask about the card, or pick a sample to start.`,
+    }));
+    return;
+  }
+  thread.turns.forEach((turn) => {
+    wrap.append(el("div", { class: "bubble customer" }, [
       el("p", { class: "who", text: "Customer" }),
-      el("p", { text: state.triage.query }),
-    ]),
-    el("div", { class: "bubble" }, [
+      el("p", { text: turn.query }),
+    ]));
+    const reply = turn.reply || {};
+    const selected = turn.turn_id === (thread.activeId || thread.turns[thread.turns.length - 1].turn_id);
+    const agent = el("button", {
+      type: "button",
+      class: selected ? "bubble agent selected" : "bubble agent",
+      "data-turn-id": turn.turn_id,
+      "aria-pressed": selected ? "true" : "false",
+    });
+    agent.append(
       el("p", { class: "who", text: reply.source === "openai" ? "Agent, rephrased" : "Agent" }),
       el("p", { text: reply.text || "" }),
-      el("p", { class: "hint", text: state.triage.sandbox_note || "" }),
-    ]),
-  );
+    );
+    agent.addEventListener("click", () => {
+      thread.activeId = turn.turn_id;
+      renderConversation(false);
+      renderHood();
+    });
+    wrap.append(agent);
+  });
+  if (state.sending) {
+    wrap.append(el("div", { class: "bubble agent pending" }, [
+      el("p", { class: "who", text: "Agent" }),
+      el("p", { text: "Checking the card now." }),
+    ]));
+  }
+  if (scroll) {
+    const last = wrap.lastElementChild;
+    if (last) last.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function bar(value) {
@@ -192,29 +253,37 @@ function bar(value) {
 function renderHood() {
   const wrap = $("hood");
   wrap.replaceChildren();
-  const result = state.triage;
+  const result = activeTurn();
   if (!result) {
-    wrap.append(el("p", { class: "empty", text: "Run a message to see the intent, the confidence, the tool calls, and the guardrail checks." }));
+    wrap.append(el("p", { class: "empty", text: "Send a message to see the intent, the confidence, the policy guardrails, the tool calls, and the handoff brief." }));
     return;
   }
+  const thread = threadFor(state.profileId);
+  const index = Math.max(0, thread.turns.findIndex((turn) => turn.turn_id === result.turn_id));
   const intent = result.intent;
   wrap.append(
+    el("p", { class: "hint", text: `Turn ${index + 1} of ${thread.turns.length}. Click an earlier agent reply to inspect that turn.` }),
     el("span", { class: `badge ${tierClass(result.tier)}`, text: result.tier_label }),
     el("h3", { class: "intent-name", text: intent.title }),
     el("p", { class: "mono", text: intent.name }),
     bar(intent.confidence),
     el("p", { class: "hint", text: `Calibrated confidence ${pct(intent.confidence)} · threshold ${pct(result.threshold)}` }),
   );
+  const followed = result.context && result.context.applied;
+  const ranked = followed && result.context.classifier_top3 ? result.context.classifier_top3 : result.top3;
   const top = el("div", { class: "top3" });
-  result.top3.forEach((item, index) => {
+  ranked.forEach((item, rank) => {
     top.append(
       el("div", {}, [
-        el("p", { class: "hint", text: `${index + 1}. ${item.title} · ${pct(item.confidence)}` }),
+        el("p", { class: "hint", text: `${rank + 1}. ${item.title} · ${pct(item.confidence)}` }),
         bar(item.confidence),
       ]),
     );
   });
-  wrap.append(el("h3", { text: "Top 3 intents" }), top);
+  if (followed) {
+    wrap.append(el("h3", { text: "Conversation context" }), el("p", { text: result.context.note }));
+  }
+  wrap.append(el("h3", { text: followed ? "Classifier, before this follow-up" : "Top 3 intents" }), top);
   const reasons = el("ul", { class: "reason-list" });
   result.reasons.forEach((reason) => reasons.append(el("li", {}, [el("span", { text: reason })])));
   wrap.append(el("h3", { text: "Why this tier" }), reasons);
@@ -526,29 +595,112 @@ function scheduleNumbers() {
   }, 120);
 }
 
+function selectProfile(id) {
+  state.profileId = id;
+  renderProfiles();
+  renderConversation(false);
+  renderHood();
+  const thread = threadFor(id);
+  if (!thread.loaded) loadConversation(id).catch(showError);
+}
+
+async function loadConversation(id) {
+  const thread = threadFor(id);
+  const epoch = thread.epoch;
+  const body = await api(`/api/conversation?customer_id=${encodeURIComponent(id)}`);
+  if (thread.epoch !== epoch) return;
+  if (body.turns.length >= thread.turns.length) {
+    thread.turns = body.turns;
+    if (!thread.turns.some((turn) => turn.turn_id === thread.activeId)) {
+      thread.activeId = thread.turns.length ? thread.turns[thread.turns.length - 1].turn_id : null;
+    }
+  }
+  thread.profile = body.profile;
+  thread.loaded = true;
+  if (state.profileId === id) {
+    renderProfiles();
+    renderConversation(false);
+    renderHood();
+  }
+}
+
 async function runTriage() {
+  if (state.sending) return;
+  const text = $("query").value.trim();
+  if (!text) {
+    showError(new Error("Enter a customer message."));
+    return;
+  }
   clearError();
+  const profileId = state.profileId;
+  const thread = threadFor(profileId);
+  const epoch = thread.epoch;
+  state.sending = true;
   const button = $("run");
+  const resetButton = $("new-chat");
   button.disabled = true;
-  button.textContent = "Running";
+  resetButton.disabled = true;
+  button.textContent = "Sending";
+  renderConversation(true);
   try {
-    state.triage = await api("/api/triage", {
+    const turn = await api("/api/triage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        text: $("query").value,
-        customer_id: state.profileId,
+        text,
+        customer_id: profileId,
         threshold: state.threshold,
         rephrase: $("rephrase").checked,
       }),
     });
-    renderConversation();
-    renderHood();
+    if (thread.epoch !== epoch) return;
+    thread.turns.push(turn);
+    thread.activeId = turn.turn_id;
+    thread.profile = turn.profile;
+    thread.loaded = true;
+    if ($("query").value.trim() === text) $("query").value = "";
+  } catch (error) {
+    showError(error);
+  } finally {
+    state.sending = false;
+    button.disabled = false;
+    resetButton.disabled = false;
+    button.textContent = "Send";
+    if (state.profileId === profileId && thread.epoch === epoch) {
+      renderProfiles();
+      renderConversation(true);
+      renderHood();
+    }
+  }
+}
+
+async function resetChat() {
+  if (state.sending) return;
+  const profileId = state.profileId;
+  const thread = threadFor(profileId);
+  thread.epoch += 1;
+  clearError();
+  const button = $("new-chat");
+  button.disabled = true;
+  try {
+    const body = await api("/api/conversation/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ customer_id: profileId }),
+    });
+    thread.turns = body.turns || [];
+    thread.activeId = null;
+    thread.profile = body.profile;
+    thread.loaded = true;
+    if (state.profileId === profileId) {
+      renderProfiles();
+      renderConversation(false);
+      renderHood();
+    }
   } catch (error) {
     showError(error);
   } finally {
     button.disabled = false;
-    button.textContent = "Run triage";
   }
 }
 
@@ -588,8 +740,11 @@ function bind() {
     button.addEventListener("click", () => setView(button.dataset.tab));
   });
   $("run").addEventListener("click", runTriage);
+  $("new-chat").addEventListener("click", resetChat);
   $("query").addEventListener("keydown", (event) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") runTriage();
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    runTriage();
   });
   $("sample-select").addEventListener("change", () => {
     const sample = state.bootstrap.samples[Number($("sample-select").value)];
@@ -620,7 +775,8 @@ function bind() {
     clearError();
     try {
       await api("/api/reset", { method: "POST" });
-      state.triage = null;
+      state.threads = {};
+      state.sending = false;
       state.upload = null;
       state.bootstrap = await api("/api/bootstrap");
       state.dataset = "banking77";
@@ -668,7 +824,10 @@ async function boot() {
   $("volume").value = state.volume;
   $("human-cost").value = state.humanCost;
   $("auto-cost").value = state.autoCost;
-  if (state.bootstrap.samples[0]) $("query").value = state.bootstrap.samples[0].text;
+  await loadConversation(state.profileId);
+  if (!threadFor(state.profileId).turns.length && state.bootstrap.samples[0]) {
+    $("query").value = state.bootstrap.samples[0].text;
+  }
   fillDatasetSelect($("dataset"), state.dataset);
   fillDatasetSelect($("eval-dataset"), state.evalDataset);
   renderStatus();

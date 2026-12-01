@@ -1,7 +1,8 @@
 """Mock card ledger tools.
 
-Every tool runs on a per-request copy of a synthetic profile. The fee cap,
-PIN rules, and freeze rules are enforced here, not in the reply text.
+Each tool mutates the profile dict it is given. The workbench keeps that dict
+for the length of one chat. The fee cap, PIN rules, and freeze rules are
+enforced here, not in the reply text.
 """
 
 from __future__ import annotations
@@ -100,6 +101,19 @@ def get_card_status(profile: dict) -> dict:
     return _call("get_card_status", payload_in, payload_out, "Read only. No ledger change.")
 
 
+def _latest_activity(profile: dict) -> dict | None:
+    rows = [txn for txn in profile["transactions"] if not txn.get("fee") and not txn.get("waiver_of")]
+    if not rows:
+        return None
+    latest = sorted(rows, key=lambda txn: (txn["date"], txn["id"]))[-1]
+    return {
+        "merchant": latest["merchant"],
+        "date": latest["date"],
+        "amount_usd": _money(latest["amount_usd"]),
+        "status": latest["status"],
+    }
+
+
 def get_delivery_status(profile: dict) -> dict:
     card = profile["card"]
     delivery = profile["delivery"]
@@ -113,6 +127,14 @@ def get_delivery_status(profile: dict) -> dict:
         "shipped_on": delivery["shipped_on"],
         "eta": delivery["eta"],
         "new_card_last4": delivery["new_card_last4"],
+        "pin_blocked": card["pin_blocked"],
+        "frozen": card["frozen"],
+        "frozen_reason": card["frozen_reason"],
+        "contactless_enabled": card["contactless_enabled"],
+        "virtual_last4": card["virtual_last4"],
+        "virtual_status": card["virtual_status"],
+        "virtual_distinct": card["virtual_last4"] != card["last4"],
+        "latest_activity": _latest_activity(profile),
         "synthetic": True,
     }
     return _call("get_delivery_status", payload_in, payload_out, "Read only. No ledger change.")
@@ -297,7 +319,9 @@ def apply_fee_waiver(profile: dict) -> dict:
             "reason": "already_waived",
             "fee_id": fee["id"],
             "amount_usd": amount,
-            "message": "This fee was already waived in this request.",
+            "merchant": fee["merchant"],
+            "fee_type": fee.get("fee_type"),
+            "message": "This fee was already waived earlier in this chat.",
             "cap_usd": FEE_WAIVER_CAP_USD,
             "synthetic": True,
         }
@@ -352,10 +376,10 @@ def apply_fee_waiver(profile: dict) -> dict:
         "amount_usd": amount,
         "cap_usd": FEE_WAIVER_CAP_USD,
         "credit_transaction_id": f"{fee['id']}-waiver",
-        "message": f"A ${amount:.2f} waiver was applied on the synthetic ledger.",
+        "message": f"A ${amount:.2f} waiver was applied on the in-memory chat sandbox.",
         "synthetic": True,
     }
-    return _call("apply_fee_waiver", payload_in, payload_out, "Credit posted on the request sandbox only.")
+    return _call("apply_fee_waiver", payload_in, payload_out, "Credit posted on this chat's in-memory sandbox.")
 
 
 def unblock_pin(profile: dict) -> dict:
@@ -392,7 +416,7 @@ def unblock_pin(profile: dict) -> dict:
         "message": "The PIN block was cleared and the try count was reset to 3.",
         "synthetic": True,
     }
-    return _call("unblock_pin", payload_in, payload_out, "PIN block cleared on the request sandbox only.")
+    return _call("unblock_pin", payload_in, payload_out, "PIN block cleared on this chat's in-memory sandbox.")
 
 
 def freeze_card(profile: dict) -> dict:
@@ -409,10 +433,15 @@ def freeze_card(profile: dict) -> dict:
         "already_frozen": already,
         "last4": card["last4"],
         "status": card["status"],
-        "message": "The card is frozen and will decline new purchases.",
+        "frozen_reason": card["frozen_reason"],
+        "message": (
+            "The card was already frozen. The lock was left in place."
+            if already
+            else "The card is frozen and will decline new purchases."
+        ),
         "synthetic": True,
     }
-    effect = "Card was already frozen." if already else "Card frozen on the request sandbox only."
+    effect = "Card was already frozen." if already else "Card frozen on this chat's in-memory sandbox."
     return _call("freeze_card", payload_in, payload_out, effect)
 
 
@@ -428,7 +457,7 @@ def freeze_wallet(profile: dict) -> dict:
         "message": "Mobile wallet tokens for this card are frozen in the demo ledger.",
         "synthetic": True,
     }
-    return _call("freeze_wallet", payload_in, payload_out, "Wallet frozen on the request sandbox only.")
+    return _call("freeze_wallet", payload_in, payload_out, "Wallet frozen on this chat's in-memory sandbox.")
 
 
 def cancel_pending_transfer(profile: dict) -> dict:
@@ -445,16 +474,16 @@ def cancel_pending_transfer(profile: dict) -> dict:
         return _call("cancel_pending_transfer", payload_in, payload_out, "No change. Nothing was pending.")
     target = pending[-1]
     target["status"] = "cancelled"
-    target["detail"] = "Cancelled by the card desk in this request sandbox."
+    target["detail"] = "Cancelled in this chat's in-memory sandbox."
     payload_out = {
         "cancelled": True,
         "blocked": False,
         "transfer_id": target["id"],
         "amount_usd": _money(target["amount_usd"]),
-        "message": "The pending transfer was cancelled in this request sandbox.",
+        "message": "The pending transfer was cancelled on this chat's in-memory sandbox.",
         "synthetic": True,
     }
-    return _call("cancel_pending_transfer", payload_in, payload_out, "Pending transfer cancelled in the sandbox.")
+    return _call("cancel_pending_transfer", payload_in, payload_out, "Pending transfer cancelled on this chat's in-memory sandbox.")
 
 
 def start_passcode_reset(profile: dict) -> dict:
@@ -477,7 +506,7 @@ def start_passcode_reset(profile: dict) -> dict:
         "message": "A passcode reset was started for the synthetic profile.",
         "synthetic": True,
     }
-    return _call("start_passcode_reset", payload_in, payload_out, "Reset started in the sandbox only.")
+    return _call("start_passcode_reset", payload_in, payload_out, "Reset started on this chat's in-memory sandbox.")
 
 
 def block_profile_edit(profile: dict) -> dict:
