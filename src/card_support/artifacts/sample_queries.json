@@ -1,0 +1,152 @@
+[
+  {
+    "text": "How do I track my card?",
+    "intent": "card_arrival",
+    "title": "Card arrival",
+    "core_card": true
+  },
+  {
+    "text": "I need my card now!",
+    "intent": "card_delivery_estimate",
+    "title": "Card delivery estimate",
+    "core_card": true
+  },
+  {
+    "text": "Activating my card",
+    "intent": "activate_my_card",
+    "title": "Activate my card",
+    "core_card": true
+  },
+  {
+    "text": "My card declined",
+    "intent": "declined_card_payment",
+    "title": "Declined card payment",
+    "core_card": true
+  },
+  {
+    "text": "Can I unblock my pin?",
+    "intent": "pin_blocked",
+    "title": "PIN blocked",
+    "core_card": true
+  },
+  {
+    "text": "Paying in card resulted in a fee",
+    "intent": "card_payment_fee_charged",
+    "title": "Card payment fee charged",
+    "core_card": true
+  },
+  {
+    "text": "I was double charged",
+    "intent": "transaction_charged_twice",
+    "title": "Transaction charged twice",
+    "core_card": true
+  },
+  {
+    "text": "I lost my card",
+    "intent": "lost_or_stolen_card",
+    "title": "Lost or stolen card",
+    "core_card": true
+  },
+  {
+    "text": "Someone else used my card!",
+    "intent": "compromised_card",
+    "title": "Compromised card",
+    "core_card": true
+  },
+  {
+    "text": "Fix my contactless",
+    "intent": "contactless_not_working",
+    "title": "Contactless not working",
+    "core_card": true
+  },
+  {
+    "text": "is apple pay costly?",
+    "intent": "apple_pay_or_google_pay",
+    "title": "Apple Pay or Google Pay",
+    "core_card": true
+  },
+  {
+    "text": "in china, need new card",
+    "intent": "card_about_to_expire",
+    "title": "Card about to expire",
+    "core_card": true
+  },
+  {
+    "text": "How do I link my card",
+    "intent": "card_linking",
+    "title": "Card linking",
+    "core_card": true
+  },
+  {
+    "text": "My card broke.",
+    "intent": "card_not_working",
+    "title": "Card not working",
+    "core_card": true
+  },
+  {
+    "text": "Payment i did not do",
+    "intent": "card_payment_not_recognised",
+    "title": "Card payment not recognised",
+    "core_card": true
+  },
+  {
+    "text": "Atm took my card",
+    "intent": "card_swallowed",
+    "title": "Card swallowed",
+    "core_card": true
+  },
+  {
+    "text": "Cash I didn't get shows in my app.",
+    "intent": "cash_withdrawal_not_recognised",
+    "title": "Cash withdrawal not recognised",
+    "core_card": true
+  },
+  {
+    "text": "I need a new PIN.",
+    "intent": "change_pin",
+    "title": "Change PIN",
+    "core_card": true
+  },
+  {
+    "text": "Why can't I get cash?",
+    "intent": "declined_cash_withdrawal",
+    "title": "Declined cash withdrawal",
+    "core_card": true
+  },
+  {
+    "text": "There is an extra $1 charge",
+    "intent": "extra_charge_on_statement",
+    "title": "Extra charge on statement",
+    "core_card": true
+  },
+  {
+    "text": "May I have another card?",
+    "intent": "getting_spare_card",
+    "title": "Getting spare card",
+    "core_card": true
+  },
+  {
+    "text": "I want a virtual card!",
+    "intent": "getting_virtual_card",
+    "title": "Getting virtual card",
+    "core_card": true
+  },
+  {
+    "text": "what does pending mean?",
+    "intent": "pending_card_payment",
+    "title": "Pending card payment",
+    "core_card": true
+  },
+  {
+    "text": "My virtual card won't work.",
+    "intent": "virtual_card_not_working",
+    "title": "Virtual card not working",
+    "core_card": true
+  },
+  {
+    "text": "Can I get a mastercard?",
+    "intent": "visa_or_mastercard",
+    "title": "Visa or Mastercard",
+    "core_card": true
+  }
+]

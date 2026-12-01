@@ -1,0 +1,23 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.coverage
+htmlcov/
+
+# Local dataset caches and anything a laptop user drops in at runtime.
+data/cache/
+data/raw/
+uploads/
+tmp/
+*.tmp
+
+.DS_Store
+.env
+.env.*
+!.env.example

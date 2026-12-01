@@ -1,0 +1,33 @@
+text,intent,routing_tier
+Where is the card you mailed me?,card_arrival,auto_resolve
+Has my new card been delivered yet?,card_arrival,auto_resolve
+I ordered a card last week and it is not here.,card_arrival,auto_resolve
+Can you track the card that is in the mail?,card_arrival,auto_resolve
+What day will my replacement card arrive?,card_arrival,auto_resolve
+I am waiting on a card that has not shown up.,card_arrival,auto_resolve
+Tell me the delivery status of my card.,card_arrival,auto_resolve
+My card was supposed to arrive and I want the ETA.,card_arrival,auto_resolve
+My card was declined at the grocery store.,declined_card_payment,guardrailed_action
+Why did the shop decline my card payment?,declined_card_payment,guardrailed_action
+The terminal said my card payment was declined.,declined_card_payment,guardrailed_action
+Can you tell me the decline code on my last purchase?,declined_card_payment,guardrailed_action
+My purchase did not go through and the card was declined.,declined_card_payment,guardrailed_action
+A restaurant declined my card tonight.,declined_card_payment,guardrailed_action
+I need the reason my card payment was declined.,declined_card_payment,guardrailed_action
+The checkout declined the card. What code was it?,declined_card_payment,guardrailed_action
+My PIN is blocked after too many tries.,pin_blocked,guardrailed_action
+Please unblock my PIN.,pin_blocked,guardrailed_action
+I cannot enter my PIN because it is blocked.,pin_blocked,guardrailed_action
+How do I clear a blocked PIN?,pin_blocked,guardrailed_action
+The ATM says my PIN is blocked.,pin_blocked,guardrailed_action
+Reset the PIN block on my card.,pin_blocked,guardrailed_action
+My PIN tries are used up and the PIN is blocked.,pin_blocked,guardrailed_action
+Can you lift the PIN block?,pin_blocked,guardrailed_action
+I think my card is compromised.,compromised_card,escalate
+Someone else may be using my card.,compromised_card,escalate
+There are charges I do not recognize and I think the card is compromised.,compromised_card,escalate
+Please treat my card as compromised.,compromised_card,escalate
+I am worried my card number was compromised.,compromised_card,escalate
+A charge appeared and I think the card is compromised.,compromised_card,escalate
+My card details may have been compromised.,compromised_card,escalate
+I need a specialist because I think the card is compromised.,compromised_card,escalate

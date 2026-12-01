@@ -1,0 +1,16 @@
+text,intent,customer_id
+How do I locate my card?,card_arrival,diego-morales
+"I still have not received my new card, I ordered over a week ago.",card_arrival,diego-morales
+Could you please activate my card,activate_my_card,ava-rahman
+My credit card was declined.,declined_card_payment,ava-rahman
+Why was my card payment declined?,declined_card_payment,ava-rahman
+How do I get my PIN unlocked?,pin_blocked,benito-alvarez
+I can't get my card to work.,card_not_working,chloe-nguyen
+My contanctless has stopped working,contactless_not_working,chloe-nguyen
+I was charged a fee after using my card and I shouldn't have been.,card_payment_fee_charged,chloe-nguyen
+I got double charged for a payment so how do I fix that?,transaction_charged_twice,chloe-nguyen
+I think someone is using my card to make transactions I don't remember.,compromised_card,ava-rahman
+Someone stole my card. I need to report it stolen.,lost_or_stolen_card,ava-rahman
+I cannot verify my identity,unable_to_verify_identity,benito-alvarez
+Can you remove my account please?,terminate_account,diego-morales
+This fee is unacceptable. I want to speak to a manager.,card_payment_fee_charged,chloe-nguyen
