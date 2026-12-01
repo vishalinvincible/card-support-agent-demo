@@ -2,7 +2,7 @@
 
 A local credit card call center agent you can run on a laptop and walk through with a COO, a head of operations, a chief data officer, or a head of data.
 
-It classifies the customer's words, shows the calibrated confidence, and then follows a fixed policy. Easy questions are answered on the desk. Account changes go through narrow tools with the limits written in server code. Fraud, disputes, and anything the model is unsure about go to a person, with a handoff brief.
+With Ollama running, a tool-calling agent holds the conversation: it can ask a follow-up, choose a ledger tool, and hand the call to a person. The fee cap, the freeze rules, and the mandatory handoffs stay in Python. A calibrated Banking77 classifier watches every turn. If no model is reachable, the same desk answers with the deterministic router. Easy questions are answered on the desk. Account changes go through narrow tools with the limits written in server code. Fraud, disputes, and lost cards go to a person, with a handoff brief.
 
 The default model is trained on the public [Banking77](https://huggingface.co/datasets/PolyAI/banking77) set. No API key is required. Uploaded files stay in memory on the machine that is running the demo.
 
@@ -31,19 +31,42 @@ uv run card-support train    # download Banking77 and retrain
 uv run card-support eval     # print the committed scorecard
 ```
 
-Optional reply rephrasing, off unless you opt in on the workbench:
+## Run it with a local model
+
+Install [Ollama](https://ollama.com), then pull a tool-calling model and start the desk:
+
+```bash
+ollama pull qwen2.5:7b
+uv run card-support serve
+```
+
+Open the workbench. The status pill should read `Agent: Ollama (qwen2.5:7b)`. The engine menu can switch that profile's chat between Auto, Ollama, and the offline deterministic router, and it lists every model `ollama` has installed.
+
+Optional settings:
+
+```bash
+export OLLAMA_BASE_URL=http://127.0.0.1:11434
+export OLLAMA_MODEL=qwen2.5:7b
+```
+
+If that model is not installed, Auto picks another installed tool-capable model (`llama3.1`, `llama3.2`, `mistral`, or `gemma`) and otherwise uses the deterministic router.
+
+## Optional cloud models
 
 ```bash
 export OPENAI_API_KEY=...
 export OPENAI_BASE_URL=https://api.openai.com/v1   # any compatible server
 export OPENAI_MODEL=gpt-4o-mini
+
+export ANTHROPIC_API_KEY=...
+export ANTHROPIC_MODEL=claude-3-5-haiku-latest
 ```
 
-The external model may only rewrite the sentence. It does not pick the intent, the tool, or the tier. If the call fails, the template reply stays.
+Auto still prefers Ollama. Choose OpenAI or Anthropic in the engine menu when you want that comparison. The cloud model may choose tools and draft the reply. It does not get to waive a fee over $25, skip a freeze, or close a high-risk call without a handoff. If the call fails, that turn uses the deterministic router.
 
 ## Walk a client through it
 
-1. **Live workbench.** Pick Ava Rahman (synthetic). Send "My card declined." The desk reads decline code 51, insufficient funds, and does not override it. Stay in her chat and ask where the card is, then answer "yes freeze it". The desk freezes that card and hands off. A later PIN or passcode question in the same chat sees the freeze. New conversation puts her sandbox back. Switch to Benito Alvarez and the thread is his, not Ava's. Clear his blocked PIN. Ask about a fee and watch the $40 charge stop at the $25 cap, then hand off. Pick Chloe Nguyen and waive the $15 foreign fee. Ask about the double charge and read the handoff brief. Pick Diego Morales and read the replacement card ETA of 4 Dec 2026. Type "Someone stole my card" and watch the freeze, or the note that his card is already frozen, before the specialist brief. Click an earlier agent reply to inspect that turn under the hood.
+1. **Live workbench.** The pill shows whether Ollama, a cloud model, or the offline router is answering. Pick Ava Rahman (synthetic). Send "My card declined." The desk reads decline code 51, insufficient funds, and does not override it. Stay in her chat and ask where the card is, then answer "yes freeze it". The desk freezes that card and hands off. A later PIN or passcode question in the same chat sees the freeze. New conversation puts her sandbox back. Switch to Benito Alvarez and the thread is his, not Ava's. Clear his blocked PIN. Ask about a fee and watch the $40 charge stop at the $25 cap, then hand off. Pick Chloe Nguyen and waive the $15 foreign fee. Ask about the double charge and read the handoff brief. Pick Diego Morales and read the replacement card ETA of 4 Dec 2026. Type "Someone stole my card" and watch the freeze, or the note that his card is already frozen, before the specialist brief. Click an earlier agent reply to inspect that turn under the hood.
 2. **Deflection and P&L.** The sliders start at 50,000 calls a month, $12 per human call, $0.35 automated, and a confidence threshold of 0.55. Those numbers are illustrative. They are not a forecast and not a quote. On the Banking77 test mix at that point the desk contains 72.3% of calls, escalates 27.7%, and would still contain 13 of 640 true high-risk queries (2.0%). Illustrative annual savings are about $5.05 million. The chart plots annual savings against the escalation rate as you move the threshold.
 3. **Safety and eval.** The badge says which dataset is on screen. The committed Banking77 test scorecard is below. The policy table maps all 77 intents. Filter to the 25 core card intents.
 4. **Upload dataset.** Download a sample CSV, drop it on the panel, and score it. The P&L mix switches to that file. Download the scored CSV. Then try the labeled sample, which retrains a small model in memory and updates the workbench, the P&L mix, and the scorecard. Reset to Banking77 when you are done.
@@ -69,6 +92,14 @@ The largest confusions are neighbors: virtual card trouble versus getting a disp
 
 ```
 message
+  -> Ollama, OpenAI, or Anthropic tool calls, when one is configured
+  -> sandbox tools, with the fee cap and freeze rules in Python
+  -> Banking77 classifier and keyword monitor
+  -> handoff brief when a guardrail or the agent requires a person
+
+If no model is reachable, the same message goes straight to the deterministic router:
+
+message
   -> word and character TF-IDF
   -> L2 logistic regression
   -> temperature scaling
@@ -77,7 +108,8 @@ message
 ```
 
 - **Model.** Word n-grams and character n-grams, then logistic regression. A single temperature (0.7) rescales the probabilities. It was fit on a slice of the training rows. That slice was also used to fit the classifier, so treat the temperature as a light sharpening step. The test metrics above were not used to fit it. A single temperature does not change which intent ranks first, so accuracy and macro F1 do not depend on it. Confidence, Brier score, and the threshold do.
-- **Router.** Each of the 77 intents has a tier. Auto-resolve answers from policy and read-only lookups. Guardrailed actions may call one narrow tool. Mandatory intents always escalate. Confidence under the threshold escalates. Explicit "speak to a person" language escalates. If a high-risk intent is close behind the top guess, the call escalates. If the caller says the card or phone is lost or stolen, the desk freezes it even when the top intent disagrees.
+- **Agent.** In LLM mode the model sees the chat so far, a short cardholder snapshot, and the narrow tool list. It may call up to four rounds of tools, then write the reply or ask one clarifying question. The P&L tab and the scorecard still use the classifier only. They do not call the language model.
+- **Router.** Each of the 77 intents has a tier. Auto-resolve answers from policy and read-only lookups. Guardrailed actions may call one narrow tool. Mandatory intents always escalate. Confidence under the threshold escalates. Explicit "speak to a person" language escalates. If a high-risk intent is close behind the top guess, the call escalates. If the caller says the card or phone is lost or stolen, the desk freezes it even when the top intent disagrees. In LLM mode that router is the safety monitor: low confidence alone does not throw away a clarifying question, but a clear high-risk case, a lost or stolen card, or a refused tool still forces the handoff in Python.
 - **Tools.** Four synthetic profiles. The workbench keeps one in-memory sandbox per profile for that chat, so a freeze, a fee waiver, a PIN unblock, or a cancelled transfer is still there on the next turn. A short follow-up can use the previous turn, so "yes freeze it" after a missing-card answer freezes the card instead of failing as a low-confidence fragment. New conversation restores the starting profile. Nothing is written to a real ledger. Batch scoring and the P&L model do not use these sandboxes.
 - **$25 fee cap.** `apply_fee_waiver` refuses any fee over $25, and it refuses fee types outside foreign transaction fees and extra statement charges. The check is in the tool, not in the reply text. A blocked waiver escalates.
 - **PIN unblock.** Refused when the card is frozen. On this demo, choosing the profile stands in for IVR verification.

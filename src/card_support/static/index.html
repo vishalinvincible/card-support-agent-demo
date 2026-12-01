@@ -56,12 +56,23 @@
           <div class="run-row">
             <button type="button" class="primary" id="run">Send</button>
             <button type="button" class="button" id="new-chat">New conversation</button>
-            <label class="check" for="rephrase">
-              <input id="rephrase" type="checkbox" />
-              <span>Rephrase the reply with OpenAI</span>
+            <label class="field engine-field" for="engine-mode">
+              <span>Engine</span>
+              <select id="engine-mode">
+                <option value="auto">Auto</option>
+                <option value="ollama">Ollama</option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="offline">Offline router</option>
+              </select>
+            </label>
+            <label class="field engine-field" for="ollama-model">
+              <span>Ollama model</span>
+              <select id="ollama-model"></select>
             </label>
             <p class="hint inline" id="threshold-note"></p>
           </div>
+          <p class="hint" id="agent-note"></p>
         </article>
         <article class="card">
           <header class="card-head">

@@ -9,6 +9,9 @@ const state = {
   evalDataset: null,
   threads: {},
   sending: false,
+  engineMode: "auto",
+  ollamaModel: "",
+  agent: null,
   simulate: null,
   evaluation: null,
   upload: null,
@@ -94,20 +97,64 @@ function selectedDataset(which) {
   return state.dataset || status.pnl_dataset;
 }
 
+function agentLabel() {
+  const engine = state.agent && state.agent.resolved;
+  return engine ? engine.label : "Agent: checking";
+}
+
 function renderStatus() {
   const status = state.bootstrap.status;
+  const engine = state.agent && state.agent.resolved;
   const row = $("status-row");
   row.replaceChildren();
   row.append(
     el("span", { class: "pill", text: `Model: ${status.model_label}` }),
-    el("span", { class: "pill", text: status.phrasing_available ? "OpenAI rephrasing available" : "Template replies, on this laptop" }),
+    el("span", { class: "pill", text: agentLabel() }),
     el("span", { class: "pill", text: `P&L mix: ${datasetLabel(status.pnl_dataset)}` }),
   );
+  const local = "Local classifier: Banking77. Guardrails stay on this laptop.";
+  let agentLine = local;
+  if (engine && engine.provider === "ollama") {
+    agentLine = `${engine.label}. The Banking77 classifier still monitors every turn on this laptop.`;
+  } else if (engine && (engine.provider === "openai" || engine.provider === "anthropic")) {
+    agentLine = `${engine.label}. The model can choose tools. The fee cap and handoffs stay in server code.`;
+  } else if (engine) {
+    agentLine = engine.fallback_reason ? `${engine.label}. ${engine.fallback_reason}` : engine.label;
+  }
   $("model-line").textContent = status.model_custom
     ? `${status.model_label} is live. Reset on the upload tab to return to Banking77.`
-    : "Local model: Banking77. No API key required. Routing never leaves this machine.";
-  $("rephrase").disabled = !status.phrasing_available;
-  if (!status.phrasing_available) $("rephrase").checked = false;
+    : agentLine;
+  renderAgentControls();
+}
+
+function renderAgentControls() {
+  const mode = $("engine-mode");
+  const models = $("ollama-model");
+  const note = $("agent-note");
+  if (!mode || !models || !state.agent) return;
+  mode.value = state.engineMode;
+  const ollama = state.agent.ollama || { models: [], reachable: false };
+  const names = ollama.models || [];
+  models.replaceChildren();
+  if (!names.length) {
+    models.append(el("option", { value: "", text: ollama.reachable ? "No model installed" : "Ollama not running" }));
+    models.disabled = true;
+  } else {
+    names.forEach((name) => models.append(el("option", { value: name, text: name })));
+    const preferred = state.ollamaModel || ollama.selected || names[0];
+    models.value = names.includes(preferred) ? preferred : names[0];
+    state.ollamaModel = models.value;
+    models.disabled = state.engineMode === "openai" || state.engineMode === "anthropic";
+  }
+  Array.from(mode.options).forEach((option) => {
+    if (option.value === "openai") option.disabled = !state.agent.openai.configured;
+    if (option.value === "anthropic") option.disabled = !state.agent.anthropic.configured;
+    if (option.value === "ollama") option.disabled = !ollama.reachable || !names.length;
+  });
+  const resolved = state.agent.resolved;
+  note.textContent = resolved && resolved.fallback_reason
+    ? resolved.fallback_reason
+    : "Auto uses Ollama when it is running, then a cloud key if one is set, then the offline router.";
 }
 
 function datasetLabel(id) {
@@ -223,7 +270,7 @@ function renderConversation(scroll) {
       "aria-pressed": selected ? "true" : "false",
     });
     agent.append(
-      el("p", { class: "who", text: reply.source === "openai" ? "Agent, rephrased" : "Agent" }),
+      el("p", { class: "who", text: "Agent" }),
       el("p", { text: reply.text || "" }),
     );
     agent.addEventListener("click", () => {
@@ -261,13 +308,19 @@ function renderHood() {
   const thread = threadFor(state.profileId);
   const index = Math.max(0, thread.turns.findIndex((turn) => turn.turn_id === result.turn_id));
   const intent = result.intent;
+  const engine = result.engine;
+  const sourceLine = escalationLine(result.escalation_source);
   wrap.append(
     el("p", { class: "hint", text: `Turn ${index + 1} of ${thread.turns.length}. Click an earlier agent reply to inspect that turn.` }),
+  );
+  if (engine) wrap.append(el("p", { class: "hint", text: engineLine(engine, result.reply) }));
+  if (sourceLine) wrap.append(el("p", { text: sourceLine }));
+  wrap.append(
     el("span", { class: `badge ${tierClass(result.tier)}`, text: result.tier_label }),
     el("h3", { class: "intent-name", text: intent.title }),
     el("p", { class: "mono", text: intent.name }),
     bar(intent.confidence),
-    el("p", { class: "hint", text: `Calibrated confidence ${pct(intent.confidence)} · threshold ${pct(result.threshold)}` }),
+    el("p", { class: "hint", text: classifierLine(result) }),
   );
   const followed = result.context && result.context.applied;
   const ranked = followed && result.context.classifier_top3 ? result.context.classifier_top3 : result.top3;
@@ -283,7 +336,8 @@ function renderHood() {
   if (followed) {
     wrap.append(el("h3", { text: "Conversation context" }), el("p", { text: result.context.note }));
   }
-  wrap.append(el("h3", { text: followed ? "Classifier, before this follow-up" : "Top 3 intents" }), top);
+  const llm = engine && engine.provider && engine.provider !== "offline";
+  wrap.append(el("h3", { text: llm ? "Classifier shadow check" : (followed ? "Classifier, before this follow-up" : "Top 3 intents") }), top);
   const reasons = el("ul", { class: "reason-list" });
   result.reasons.forEach((reason) => reasons.append(el("li", {}, [el("span", { text: reason })])));
   wrap.append(el("h3", { text: "Why this tier" }), reasons);
@@ -304,13 +358,44 @@ function renderHood() {
   }
   result.tool_calls.forEach((call) => {
     const details = el("details", {}, [
-      el("summary", { text: `${call.title} · ${call.mutating ? "writes the sandbox" : "read only"}` }),
+      el("summary", { text: toolSummary(call) }),
       el("p", { class: "hint", text: call.effect }),
       el("pre", { text: JSON.stringify({ input: call.input, output: call.output }, null, 2) }),
     ]);
     wrap.append(details);
   });
   if (result.handoff) renderHandoff(wrap, result.handoff);
+}
+
+function engineLine(engine, reply) {
+  const writer = reply && reply.source === "guardrail"
+    ? "The server guardrail wrote the customer reply."
+    : reply && reply.source && reply.source !== "template"
+      ? "The model wrote the customer reply."
+      : "The deterministic router wrote the customer reply.";
+  return `${engine.label}. ${writer}`;
+}
+
+function escalationLine(source) {
+  if (source === "llm") return "The agent chose to hand this to a specialist.";
+  if (source === "guardrail") return "A server guardrail forced the handoff. The model cannot bypass it.";
+  if (source === "both") return "The agent handed this off, and a server guardrail required it too.";
+  return "";
+}
+
+function classifierLine(result) {
+  const shadow = result.shadow;
+  if (shadow && shadow.role && result.engine && result.engine.provider !== "offline") {
+    return `Classifier ${pct(result.intent.confidence)} versus threshold ${pct(result.threshold)}. ${shadow.role}`;
+  }
+  return `Calibrated confidence ${pct(result.intent.confidence)} versus threshold ${pct(result.threshold)}.`;
+}
+
+function toolSummary(call) {
+  const kind = call.mutating ? "writes the sandbox" : "read only";
+  if (call.forced) return `${call.title} · server guardrail · ${kind}`;
+  if (call.source === "llm") return `${call.title} · model chose this · ${kind}`;
+  return `${call.title} · ${kind}`;
 }
 
 function renderHandoff(wrap, brief) {
@@ -650,7 +735,8 @@ async function runTriage() {
         text,
         customer_id: profileId,
         threshold: state.threshold,
-        rephrase: $("rephrase").checked,
+        engine: state.engineMode,
+        ollama_model: state.ollamaModel || null,
       }),
     });
     if (thread.epoch !== epoch) return;
@@ -741,6 +827,14 @@ function bind() {
   });
   $("run").addEventListener("click", runTriage);
   $("new-chat").addEventListener("click", resetChat);
+  $("engine-mode").addEventListener("change", () => {
+    state.engineMode = $("engine-mode").value;
+    refreshAgent().catch(showError);
+  });
+  $("ollama-model").addEventListener("change", () => {
+    state.ollamaModel = $("ollama-model").value;
+    refreshAgent().catch(showError);
+  });
   $("query").addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
     event.preventDefault();
@@ -811,8 +905,16 @@ function bind() {
   $("file").addEventListener("change", () => uploadFile($("file").files[0]));
 }
 
+async function refreshAgent() {
+  const params = new URLSearchParams({ engine: state.engineMode });
+  if (state.ollamaModel) params.set("ollama_model", state.ollamaModel);
+  state.agent = await api(`/api/agent?${params.toString()}`);
+  renderStatus();
+}
+
 async function boot() {
   state.bootstrap = await api("/api/bootstrap");
+  state.agent = await api("/api/agent?engine=auto");
   const defaults = state.bootstrap.defaults;
   state.threshold = defaults.threshold;
   state.volume = defaults.monthly_volume;

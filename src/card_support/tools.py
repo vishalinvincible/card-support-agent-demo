@@ -25,6 +25,7 @@ TOOL_TITLES = {
     "cancel_pending_transfer": "Cancel pending transfer",
     "start_passcode_reset": "Passcode reset",
     "block_profile_edit": "Block in-chat profile edit",
+    "escalate_to_human": "Human escalation",
 }
 
 MUTATING_TOOLS = frozenset(
@@ -509,6 +510,23 @@ def start_passcode_reset(profile: dict) -> dict:
     return _call("start_passcode_reset", payload_in, payload_out, "Reset started on this chat's in-memory sandbox.")
 
 
+def escalate_to_human(profile: dict) -> dict:
+    """Mark the call for a person. This does not change the ledger."""
+    payload_in = _base_input(profile, "escalate_to_human")
+    payload_out = {
+        "escalated": True,
+        "blocked": False,
+        "synthetic": True,
+        "message": "The call is marked for a specialist. No ledger change.",
+    }
+    return _call(
+        "escalate_to_human",
+        payload_in,
+        payload_out,
+        "No ledger change. The call is marked for a specialist.",
+    )
+
+
 def block_profile_edit(profile: dict) -> dict:
     payload_in = _base_input(profile, "block_profile_edit")
     payload_out = {
@@ -542,6 +560,7 @@ TOOL_FUNCS = {
     "cancel_pending_transfer": cancel_pending_transfer,
     "start_passcode_reset": start_passcode_reset,
     "block_profile_edit": block_profile_edit,
+    "escalate_to_human": escalate_to_human,
 }
 
 

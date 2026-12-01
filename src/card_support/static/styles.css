@@ -203,6 +203,13 @@ h3 { margin: 22px 0 10px; font-size: 22px; }
 
 .field.compact { min-width: 240px; margin: 0; }
 
+.engine-field {
+  min-width: 180px;
+  margin: 0;
+}
+
+.engine-field span { margin-bottom: 4px; }
+
 input[type="search"], select, textarea, input[type="file"] {
   width: 100%;
   border: 1px solid var(--line);
