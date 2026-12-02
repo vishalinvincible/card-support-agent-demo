@@ -23,11 +23,15 @@ from card_support.dataset import ATTRIBUTION
 from card_support.metrics import high_risk_recall, multiclass_brier, score_classification
 from card_support.model import fit_intent_model, load_model
 from card_support.paths import artifact_dir, samples_dir
+import card_support.agent as agent_runtime
+import card_support.providers as provider_runtime
+from card_support.context import interpret_followup
 from card_support.phrasing import maybe_rephrase, phrasing_available
+from card_support.providers import ProviderError
 from card_support.policy import CORE_CARD_INTENTS, POLICIES, TIER_LABELS, intent_title, is_high_risk, policy_catalog, policy_for
 from card_support.profiles import get_profile, list_profiles, public_profile
 from card_support.records import ScoredRow
-from card_support.routing import decide, resolve_turn
+from card_support.routing import SANDBOX_NOTE, Prediction, decide, resolve_turn
 from card_support.simulate import project, route_stats, threshold_curve, validate_pnl
 from card_support.uploads import UploadError, parse_upload, require_batch_limit, validate_training_rows
 
@@ -74,6 +78,7 @@ class Engine:
             self.model_custom = False
             self.model_label = "Banking77"
             self.model_filename = None
+            self.sessions = {}
         return self.status()
 
     def status(self) -> dict:
@@ -183,30 +188,223 @@ class Engine:
             )
         return rows
 
-    def triage(self, text: str, customer_id: str, threshold: float, rephrase: bool) -> dict:
+    def _session(self, customer_id: str) -> dict:
+        try:
+            fresh = get_profile(customer_id)
+        except KeyError as exc:
+            raise ValueError(str(exc)) from exc
+        session = self.sessions.get(customer_id)
+        if session is None:
+            session = {"sandbox": fresh, "turns": [], "memory": [], "seq": 0}
+            self.sessions[customer_id] = session
+        return session
+
+    def _prior(self, memory: list[dict]) -> dict:
+        topics: list[str] = []
+        mutations: list[str] = []
+        intents: list[str] = []
+        for item in memory:
+            intents.append(item["intent"])
+            for topic in item.get("topics") or []:
+                if topic not in topics:
+                    topics.append(topic)
+            mutations.extend(item.get("mutations") or [])
+        return {
+            "turn_index": len(memory),
+            "prior_topics": topics,
+            "prior_intents": intents,
+            "mutations": mutations,
+            "prior_escalated": any(item.get("escalated") for item in memory),
+        }
+
+    def conversation(self, customer_id: str) -> dict:
+        try:
+            fresh = get_profile(customer_id)
+        except KeyError as exc:
+            raise ValueError(str(exc)) from exc
+        with self.lock:
+            session = self.sessions.get(customer_id)
+            if session is None:
+                profile = public_profile(fresh)
+                turns: list[dict] = []
+            else:
+                profile = public_profile(session["sandbox"])
+                turns = list(session["turns"])
+        return {
+            "customer_id": customer_id,
+            "profile": profile,
+            "sandbox_note": SANDBOX_NOTE,
+            "turns": turns,
+        }
+
+    def reset_conversation(self, customer_id: str) -> dict:
+        try:
+            get_profile(customer_id)
+        except KeyError as exc:
+            raise ValueError(str(exc)) from exc
+        with self.lock:
+            self.sessions.pop(customer_id, None)
+        return self.conversation(customer_id)
+
+    def agent_status(self, engine: str = "auto", ollama_model: str | None = None) -> dict:
+        return provider_runtime.provider_catalog(engine, ollama_model)
+
+    def triage(
+        self,
+        text: str,
+        customer_id: str,
+        threshold: float,
+        rephrase: bool,
+        engine: str = "auto",
+        ollama_model: str | None = None,
+    ) -> dict:
         message = (text or "").strip()
         if not message:
             raise ValueError("Enter a customer message.")
         _volume, _human, _auto, threshold_n = validate_pnl(0, 0, 0, threshold)
         try:
-            profile = get_profile(customer_id)
+            get_profile(customer_id)
         except KeyError as exc:
             raise ValueError(str(exc)) from exc
         with self.lock:
             model = self.model
             overrides = dict(self.overrides)
         prediction = model.predict_one(message)
-        result = resolve_turn(prediction, profile, message, threshold_n, overrides)
+        resolved = provider_runtime.resolve_provider(engine, ollama_model)
+        with self.lock:
+            session = self._session(customer_id)
+            history = [dict(item) for item in session["memory"]]
+            prior_turns = [dict(turn) for turn in session["turns"]]
+            follow = interpret_followup(message, history, prediction, threshold_n)
+            if follow is not None:
+                adjusted = Prediction(follow.intent, follow.confidence, [(follow.intent, follow.confidence)])
+                keyword_text = f"{message}{follow.keyword_suffix}"
+                context_note = (
+                    f"{follow.note} The classifier alone had "
+                    f"{intent_title(prediction.intent)} at {prediction.confidence:.0%}."
+                )
+                context = {
+                    "applied": True,
+                    "note": context_note,
+                    "classifier_intent": prediction.intent,
+                    "classifier_title": intent_title(prediction.intent),
+                    "classifier_confidence": prediction.confidence,
+                    "classifier_top3": [
+                        {"name": name, "title": intent_title(name), "confidence": score}
+                        for name, score in prediction.top3
+                    ],
+                }
+            else:
+                adjusted = prediction
+                keyword_text = message
+                context_note = None
+                context = {"applied": False}
+            prior = self._prior(history)
+            if resolved.provider == "offline":
+                result = self._offline_turn(
+                    message, session["sandbox"], adjusted, keyword_text, threshold_n, overrides, prior, context_note, rephrase
+                )
+                result["engine"] = resolved.as_dict()
+            else:
+                try:
+                    result = agent_runtime.run_llm_turn(
+                        message=message,
+                        profile=session["sandbox"],
+                        history=prior_turns,
+                        adjusted=adjusted,
+                        keyword_text=keyword_text,
+                        threshold=threshold_n,
+                        overrides=overrides,
+                        prior=prior,
+                        context_note=context_note,
+                        context=context,
+                        resolved=resolved,
+                    )
+                except ProviderError:
+                    result = self._offline_turn(
+                        message,
+                        session["sandbox"],
+                        adjusted,
+                        keyword_text,
+                        threshold_n,
+                        overrides,
+                        prior,
+                        context_note,
+                        rephrase,
+                    )
+                    result["engine"] = {
+                        "provider": "offline",
+                        "model": None,
+                        "label": "Agent: Offline fallback (start Ollama for LLM mode)",
+                        "fallback": True,
+                        "fallback_reason": "The selected model did not answer, so this turn used the deterministic router.",
+                    }
+            if "context" not in result or result.get("context") is None:
+                result["context"] = context
+            else:
+                result["context"] = context
+            self._store_turn(session, result, customer_id)
+        return result
+
+    def _offline_turn(
+        self,
+        message: str,
+        profile: dict,
+        adjusted,
+        keyword_text: str,
+        threshold: float,
+        overrides: dict,
+        prior: dict,
+        context_note: str | None,
+        rephrase: bool,
+    ) -> dict:
+        result = resolve_turn(
+            adjusted,
+            profile,
+            message,
+            threshold,
+            overrides,
+            prior=prior,
+            context_note=context_note,
+            keyword_text=keyword_text,
+        )
         facts = {
             "tier": result["tier"],
             "intent": result["intent"]["name"],
             "tools": [call["output"] for call in result["tool_calls"]],
+            "turn_index": prior.get("turn_index", 0),
         }
-        phrased = maybe_rephrase(result["reply"], facts, rephrase)
-        result["reply"] = phrased
-        result["profile"] = public_profile(profile)
-        result["model_label"] = self.status()["model_label"]
+        result["reply"] = maybe_rephrase(result["reply"], facts, rephrase)
+        result["escalation_source"] = "guardrail" if result["escalated"] else None
+        result["shadow"] = {
+            "intent": result["intent"]["name"],
+            "title": result["intent"]["title"],
+            "confidence": result["intent"]["confidence"],
+            "threshold": threshold,
+            "low_confidence": result["low_confidence"],
+            "forced_codes": list(result["reason_codes"]),
+            "role": "This turn was written by the deterministic router.",
+        }
         return result
+
+    def _store_turn(self, session: dict, result: dict, customer_id: str) -> None:
+        session["seq"] += 1
+        result["turn_id"] = f"{customer_id}-{session['seq']}"
+        result["turn_index"] = session["seq"] - 1
+        result["profile"] = public_profile(session["sandbox"])
+        result["model_label"] = self.model_label
+        session["memory"].append(
+            {
+                "intent": result["intent"]["name"],
+                "offers": list(result.get("offers") or []),
+                "topics": list(result.get("topics") or []),
+                "mutations": list(result.get("mutations") or []),
+                "escalated": result["escalated"],
+                "query": result["query"],
+                "reply": result["reply"],
+            }
+        )
+        session["turns"].append(result)
 
     def simulate(
         self,

@@ -37,9 +37,10 @@ def _find(tool_calls: list[dict], name: str) -> dict | None:
     return None
 
 
-def build_reply(profile: dict, route, tool_calls: list[dict]) -> str:
+def build_reply(profile: dict, route, tool_calls: list[dict], prior: dict | None = None) -> str:
     who = _first(profile)
     card = _card_line(profile)
+    prior = prior or {}
     frozen = _find(tool_calls, "freeze_card")
     wallet = _find(tool_calls, "freeze_wallet")
     waiver = _find(tool_calls, "apply_fee_waiver")
@@ -51,165 +52,259 @@ def build_reply(profile: dict, route, tool_calls: list[dict]) -> str:
     edit = _find(tool_calls, "block_profile_edit")
     reset = _find(tool_calls, "start_passcode_reset")
     cancel = _find(tool_calls, "cancel_pending_transfer")
+    froze_earlier = "freeze_card" in (prior.get("mutations") or [])
 
+    if frozen and frozen.get("frozen") and frozen.get("already_frozen"):
+        if froze_earlier:
+            lead = f"{who}, the {card} is already frozen from earlier in this chat."
+        elif frozen.get("frozen_reason"):
+            lead = f"{who}, the {card} is already frozen. {frozen['frozen_reason']}"
+        else:
+            lead = f"{who}, the {card} is already frozen."
+        return (
+            f"{lead} I left that lock in place, so new purchases will keep declining. "
+            "A specialist still has this call. I did not refund any charges."
+        )
     if frozen and frozen.get("frozen"):
         return (
-            f"{who}, I froze the {card} just now. It will decline new purchases. "
-            "A specialist is next, with a brief on this call. I did not refund any charges."
+            f"{who}, I froze the {card}. New purchases will decline. "
+            "A specialist is next, with the notes from this chat. I did not refund any charges."
         )
     if wallet and wallet.get("wallet_frozen"):
         return (
             f"{who}, I froze the mobile wallet for the {card}. "
-            "A specialist will confirm the phone loss and any charges. I did not change the PIN."
+            "A specialist will confirm the phone and any charges you do not recognize. I did not change the PIN."
         )
     if waiver and waiver.get("applied"):
         return (
-            f"{who}, I found a {money(waiver['amount_usd'])} fee from {waiver['merchant']}. "
-            f"It is within the {money(waiver['cap_usd'])} auto-waiver cap, and the fee type is eligible. "
-            "I applied the waiver on this demo profile. A specialist does not need to take this call."
+            f"{who}, the {money(waiver['amount_usd'])} {_fee_name(waiver.get('fee_type'))} from {waiver['merchant']} "
+            f"is inside the {money(waiver['cap_usd'])} waiver cap, so I credited it. "
+            "A specialist is not needed for this one."
+        )
+    if waiver and waiver.get("reason") == "already_waived":
+        merchant = waiver.get("merchant") or "that merchant"
+        return (
+            f"{who}, the {money(waiver['amount_usd'])} fee from {merchant} was already waived earlier in this chat. "
+            "I did not credit it again."
         )
     if waiver and waiver.get("reason") == "over_cap":
         return (
-            f"{who}, I found a {money(waiver['amount_usd'])} fee from {waiver['merchant']}. "
-            f"The auto-waiver cap is {money(waiver['cap_usd'])}, so I did not credit it. "
-            "A specialist needs to review anything above that cap."
+            f"{who}, the {money(waiver['amount_usd'])} fee from {waiver['merchant']} "
+            f"is over the {money(waiver['cap_usd'])} auto-waiver cap, so I did not credit it. "
+            "A specialist has to review anything above that line."
         )
     if waiver and waiver.get("reason") == "fee_type":
         return (
-            f"{who}, I found a {money(waiver['amount_usd'])} {waiver.get('fee_type', 'fee').replace('_', ' ')} "
-            f"from {waiver['merchant']}. That fee type is outside the auto-waiver list, so I did not credit it. "
-            "A specialist can still review it."
+            f"{who}, the {money(waiver['amount_usd'])} {_fee_name(waiver.get('fee_type'))} from {waiver['merchant']} "
+            "is outside the auto-waiver list, so I did not credit it. A specialist can still review it."
         )
     if waiver and waiver.get("reason") == "no_fee":
         return (
-            f"{who}, I checked the {card} and did not find a fee on the recent transactions. "
-            "There is nothing for me to waive. If a charge posts later, we can look again."
+            f"{who}, I do not see a fee on the recent transactions for the {card}, so there is nothing to waive."
         )
     if pin and pin.get("unblocked"):
         return (
-            f"{who}, the PIN on the {card} was blocked. "
-            "This demo treats the selected profile as already verified. "
-            "I cleared the block and reset the try count to 3. You can retry the current PIN."
+            f"{who}, I cleared the PIN block on the {card} and reset the tries to 3. "
+            "You can use the current PIN again. I did not choose a new one."
         )
     if pin and pin.get("reason") == "card_frozen":
+        if froze_earlier:
+            return (
+                f"{who}, I did not clear the PIN. The {card} was frozen earlier in this chat, "
+                "so that waits for the specialist."
+            )
         return (
-            f"{who}, I did not clear the PIN. The {card} is frozen, so a PIN change has to wait. "
-            "A specialist will take it from here."
+            f"{who}, I did not clear the PIN. The {card} is frozen, so that waits for a specialist."
         )
     if pin and pin.get("reason") == "not_blocked":
+        if "unblock_pin" in (prior.get("mutations") or []):
+            tries = pin.get("pin_attempts_remaining")
+            return (
+                f"{who}, I already cleared the PIN on the {card} earlier in this chat. "
+                f"It still has {tries} tries left. I did not change it again."
+            )
         return (
             f"{who}, the PIN on the {card} is not blocked. I did not change it. "
             "If a purchase is failing for another reason, tell me the decline and I will look that up."
         )
     if decline and decline.get("found") and not route.escalated:
+        extra = ""
+        if decline.get("card_status") == "frozen" and froze_earlier:
+            extra = " The card is frozen from earlier in this chat, so new purchases will decline too."
         return (
-            f"{who}, I checked the {card}. The latest decline is {decline['merchant']} for "
-            f"{money(decline['amount_usd'])} on {pretty_date(decline['date'])}. "
-            f"The network code is {decline['decline_code']}, which means {decline['decline_reason']}. "
-            f"The card status is {decline['card_status']}. I did not override the decline."
+            f"{who}, the {card} declined at {decline['merchant']} for {money(decline['amount_usd'])} "
+            f"on {pretty_date(decline['date'])}. Code {decline['decline_code']} means {decline['decline_reason']}."
+            f"{extra} I did not override the decline."
         )
     if duplicates and duplicates.get("found") and route.escalated:
         group = duplicates["groups"][0]
         return (
-            f"{who}, I am handing this to a specialist. I can see {group['count']} "
+            f"{who}, a specialist needs to take the duplicate. I can see {group['count']} "
             f"{group['merchant']} charges of {money(group['amount_usd'])}. "
-            "I did not refund either one. The specialist will confirm whether one is a duplicate."
+            "I did not refund either one."
         )
     if delivery and not route.escalated:
-        return _delivery_reply(who, card, profile, delivery)
+        return _delivery_reply(who, card, delivery, prior)
     if edit and not route.escalated:
         return (
             f"{who}, I cannot change your name, address, or phone in this chat. "
-            "Open the app, go to profile, and confirm the edit with the one-time code. "
-            "That keeps the change on a verified path."
+            "Use the app profile screen and the one-time code so the change stays on a verified path."
         )
     if reset and reset.get("started") and not route.escalated:
         return (
             f"{who}, I started a passcode reset for the {card}. "
-            "The code goes to the mobile number on file. I did not set a new passcode in this chat."
+            "The code goes to the mobile number on file. I did not set a new passcode here."
         )
     if reset and reset.get("reason") == "card_frozen":
+        if froze_earlier:
+            return (
+                f"{who}, I did not start a passcode reset. The {card} was frozen earlier in this chat, "
+                "so a specialist has to confirm the account first."
+            )
         return (
-            f"{who}, I did not start a passcode reset. The {card} is frozen. "
-            "A specialist needs to confirm the account before a reset."
+            f"{who}, I did not start a passcode reset. The {card} is frozen, "
+            "so a specialist has to confirm the account first."
         )
     if cancel and cancel.get("cancelled") and not route.escalated:
         return (
-            f"{who}, I cancelled the pending transfer of {money(cancel['amount_usd'])}. "
-            "It will not be sent. This change is on the demo ledger for this request only."
+            f"{who}, I cancelled the pending transfer of {money(cancel['amount_usd'])}. It will not be sent."
         )
     if cancel and cancel.get("reason") == "nothing_pending" and not route.escalated:
+        if "cancel_pending_transfer" in (prior.get("mutations") or []):
+            return (
+                f"{who}, I already cancelled the pending transfer earlier in this chat. "
+                "There is nothing else pending, and I did not reverse a posted transfer."
+            )
         return (
             f"{who}, there is no pending transfer to cancel on the {card}. "
             "Posted transfers stay posted. I did not reverse one."
         )
     if route.escalated:
-        return _escalation_reply(who, card, route, status, decline)
+        return _escalation_reply(who, card, route, status, decline, prior)
     if status and route.intent == "visa_or_mastercard":
         return (
             f"{who}, the card on this profile is a {profile['card']['network']} ending {profile['card']['last4']}. "
-            "Product changes are not done from this desk."
+            "I cannot change the card network from this desk."
         )
     if status and route.intent in {"card_not_working", "contactless_not_working", "virtual_card_not_working"}:
         contactless = "on" if status["contactless_enabled"] else "off"
+        if status.get("frozen") and froze_earlier:
+            return (
+                f"{who}, the {card} is frozen from earlier in this chat, so it will decline. "
+                f"Contactless is {contactless}. The virtual card is {status['virtual_status']}. "
+                "I did not replace the card."
+            )
         return (
-            f"{who}, I checked the {card}. Status is {status['status']}. "
-            f"Contactless is {contactless}. The virtual card is {status['virtual_status']}. "
-            "I did not replace the card. If a terminal still fails, a specialist can look at the merchant decline."
+            f"{who}, the {card} is {status['status']}. Contactless is {contactless}. "
+            f"The virtual card is {status['virtual_status']}. I did not replace the card."
         )
     if route.tier == "auto_resolve":
-        return (
-            f"{who}, I can answer this from the card desk. "
-            f"{route.policy.summary} I did not change the account."
-        )
+        same = prior.get("prior_intents") and prior["prior_intents"][-1] == route.intent
+        if same:
+            return f"{who}, same answer as a moment ago. {route.policy.summary} I did not change the account."
+        return f"{who}, {route.policy.summary} I did not change the account."
     return (
-        f"{who}, I completed the guarded check on the {card}. "
-        "I did not hand this to a specialist, and I did not change anything beyond that check."
+        f"{who}, I finished the guarded check on the {card}. Nothing else on the account was changed."
     )
 
 
-def _delivery_reply(who: str, card: str, profile: dict, delivery: dict) -> str:
+def _fee_name(value: str | None) -> str:
+    label = (value or "fee").replace("_", " ")
+    if label.endswith(" fee"):
+        return label
+    return f"{label} fee"
+
+
+def _activity_sentence(activity: dict | None) -> str | None:
+    if not activity:
+        return None
+    when = pretty_date(activity.get("date"))
+    amount = money(activity.get("amount_usd") or 0)
+    merchant = activity.get("merchant")
+    if activity.get("status") == "declined":
+        return f"The latest activity on file is a decline at {merchant} for {amount} on {when}."
+    if activity.get("status") == "posted":
+        return f"The latest activity on file is a posted purchase at {merchant} for {amount} on {when}."
+    return f"The latest activity on file is {merchant} for {amount} on {when}."
+
+
+def _delivery_reply(who: str, card: str, delivery: dict, prior: dict) -> str:
+    continued = "delivery" in (prior.get("prior_topics") or [])
+    activity = _activity_sentence(delivery.get("latest_activity"))
     if delivery.get("replacement_in_flight"):
         eta = pretty_date(delivery.get("eta"))
         shipped = pretty_date(delivery.get("shipped_on"))
         carrier = delivery.get("carrier") or "the carrier"
         new_last4 = delivery.get("new_card_last4")
-        return (
-            f"{who}, a replacement card ending {new_last4} shipped with {carrier} on {shipped}. "
-            f"The estimate is {eta}. The old {card} stays {profile['card']['status']}. "
-            f"The virtual card ending {profile['card']['virtual_last4']} is {profile['card']['virtual_status']}."
+        parts = []
+        if continued:
+            parts.append(f"{who}, still the same shipment for the replacement ending {new_last4}.")
+        else:
+            parts.append(f"{who}, a replacement ending {new_last4} is on the way with {carrier}.")
+        parts.append(f"It shipped on {shipped}, and the estimate is {eta}.")
+        parts.append(
+            f"The card ending {delivery.get('current_card_last4')} stays {delivery.get('current_card_status')}."
         )
+        if delivery.get("virtual_last4"):
+            parts.append(
+                f"The virtual card ending {delivery['virtual_last4']} is {delivery.get('virtual_status')} "
+                "until the new card arrives."
+            )
+        if delivery.get("frozen_reason"):
+            parts.append(str(delivery["frozen_reason"]))
+        if activity:
+            parts.append(activity)
+        return " ".join(parts)
+
     delivered = pretty_date(delivery.get("current_card_delivered_on"))
-    return (
-        f"{who}, there is no replacement in the mail for the {card}. "
-        f"That card shows as delivered on {delivered}. "
-        "If you still do not have it, tell me it is lost and I will freeze it and bring in a specialist."
-    )
+    parts = []
+    if continued:
+        parts.append(f"{who}, still the same delivery record for the {card}.")
+    else:
+        parts.append(f"{who}, nothing is in the mail for the {card}.")
+    parts.append(f"It shows as delivered on {delivered}.")
+    if activity:
+        parts.append(activity)
+    if delivery.get("pin_blocked"):
+        parts.append("The PIN on this card is blocked.")
+    if delivery.get("virtual_distinct"):
+        contactless = "on" if delivery.get("contactless_enabled") else "off"
+        parts.append(
+            f"Contactless on the plastic is {contactless}. "
+            f"The virtual card ending {delivery.get('virtual_last4')} is {delivery.get('virtual_status')}."
+        )
+    if delivery.get("frozen"):
+        if "freeze_card" in (prior.get("mutations") or []):
+            parts.append("The card is still frozen from earlier in this chat.")
+        else:
+            parts.append("The card is already frozen.")
+    else:
+        parts.append("If you still do not have it, say it is lost and I will freeze it and bring in a specialist.")
+    return " ".join(parts)
 
 
-def _escalation_reply(who: str, card: str, route, status: dict | None, decline: dict | None) -> str:
-    lead = f"{who}, I am handing this to a specialist. I am not closing it out from this desk."
+def _escalation_reply(who: str, card: str, route, status: dict | None, decline: dict | None, prior: dict) -> str:
+    if prior.get("prior_escalated"):
+        lead = f"{who}, the specialist still has this call."
+    else:
+        lead = f"{who}, a specialist needs to take this from here."
     if route.intent == "compromised_card":
         return (
-            f"{lead} I did not freeze the {card} automatically. "
-            "The specialist will confirm the report and lock the card if you have not already done that. "
-            "I did not refund any charges."
+            f"{lead} I did not freeze the {card} from this report. "
+            "They will confirm it and lock the card if it is still open. I did not refund any charges."
         )
     if route.intent == "terminate_account":
-        return (
-            f"{lead} I cannot close the account, move a remaining balance, or delete the profile from this desk."
-        )
+        return f"{lead} I cannot close the account, move a remaining balance, or delete the profile from this desk."
     if route.intent == "unable_to_verify_identity":
-        return (
-            f"{lead} I cannot skip identity verification, and I cannot unlock the account from this chat."
-        )
+        return f"{lead} I cannot skip identity verification, and I cannot unlock the account from this chat."
     if decline and decline.get("found"):
         return (
             f"{lead} The latest decline I can see is {decline['merchant']} for {money(decline['amount_usd'])} "
             f"on {pretty_date(decline['date'])}, code {decline['decline_code']}."
         )
     if status:
-        return f"{lead} The {card} is currently {status['status']}."
+        frozen_note = " It is frozen from earlier in this chat." if status.get("frozen") and "freeze_card" in (prior.get("mutations") or []) else ""
+        return f"{lead} The {card} is currently {status['status']}.{frozen_note}"
     return lead
 
 

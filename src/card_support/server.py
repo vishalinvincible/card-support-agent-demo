@@ -21,6 +21,12 @@ class TriageRequest(BaseModel):
     customer_id: str = "ava-rahman"
     threshold: float = DEFAULT_THRESHOLD
     rephrase: bool = False
+    engine: str = "auto"
+    ollama_model: str | None = None
+
+
+class ConversationRequest(BaseModel):
+    customer_id: str = "ava-rahman"
 
 
 class SimulateRequest(BaseModel):
@@ -47,9 +53,33 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     def bootstrap() -> dict:
         return app.state.engine.bootstrap()
 
+    @app.get("/api/agent")
+    def agent_status(
+        engine: str = Query("auto"),
+        ollama_model: str | None = Query(None),
+    ) -> dict:
+        return app.state.engine.agent_status(engine, ollama_model)
+
     @app.post("/api/triage")
     def triage(body: TriageRequest) -> dict:
-        return _call(lambda: app.state.engine.triage(body.text, body.customer_id, body.threshold, body.rephrase))
+        return _call(
+            lambda: app.state.engine.triage(
+                body.text,
+                body.customer_id,
+                body.threshold,
+                body.rephrase,
+                body.engine,
+                body.ollama_model,
+            )
+        )
+
+    @app.get("/api/conversation")
+    def conversation(customer_id: str = Query(...)) -> dict:
+        return _call(lambda: app.state.engine.conversation(customer_id))
+
+    @app.post("/api/conversation/reset")
+    def reset_conversation(body: ConversationRequest) -> dict:
+        return _call(lambda: app.state.engine.reset_conversation(body.customer_id))
 
     @app.post("/api/simulate")
     def simulate(body: SimulateRequest) -> dict:

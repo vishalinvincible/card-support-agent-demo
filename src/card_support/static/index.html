@@ -40,26 +40,39 @@
             <p class="eyebrow">Customer</p>
             <h2>Live triage</h2>
           </header>
-          <p class="hint">Pick a synthetic cardholder. Profiles stand in for the IVR identity check. They are not real customers.</p>
+          <p class="hint">Each synthetic cardholder has a separate chat. Profiles stand in for the IVR check. This is an in-memory sandbox on this laptop. Nothing real is modified.</p>
           <div class="profiles" id="profiles"></div>
+          <p class="hint" id="sandbox-note">New conversation clears this chat and restores the starting profile.</p>
+          <div id="conversation" class="thread" role="log" aria-label="Conversation with the selected cardholder"></div>
           <label class="field" for="sample-select">
             <span>Sample queries from the active set</span>
             <select id="sample-select"></select>
           </label>
           <div class="chips" id="chips"></div>
           <label class="field" for="query">
-            <span>Customer message</span>
-            <textarea id="query" rows="4" placeholder="Type any card question, or pick a sample."></textarea>
+            <span>Customer message <em>Enter sends. Shift+Enter adds a line.</em></span>
+            <textarea id="query" rows="3" placeholder="Write a message. Enter sends."></textarea>
           </label>
           <div class="run-row">
-            <button type="button" class="primary" id="run">Run triage</button>
-            <label class="check" for="rephrase">
-              <input id="rephrase" type="checkbox" />
-              <span>Rephrase the reply with OpenAI</span>
+            <button type="button" class="primary" id="run">Send</button>
+            <button type="button" class="button" id="new-chat">New conversation</button>
+            <label class="field engine-field" for="engine-mode">
+              <span>Engine</span>
+              <select id="engine-mode">
+                <option value="auto">Auto</option>
+                <option value="ollama">Ollama</option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="offline">Offline router</option>
+              </select>
+            </label>
+            <label class="field engine-field" for="ollama-model">
+              <span>Ollama model</span>
+              <select id="ollama-model"></select>
             </label>
             <p class="hint inline" id="threshold-note"></p>
           </div>
-          <div id="conversation"></div>
+          <p class="hint" id="agent-note"></p>
         </article>
         <article class="card">
           <header class="card-head">
@@ -67,7 +80,7 @@
             <h2>Under the hood</h2>
           </header>
           <div id="hood">
-            <p class="empty">Run a message to see the intent, the confidence, the tool calls, and the guardrail checks.</p>
+            <p class="empty">Send a message to see the intent, the confidence, the policy guardrails, the tool calls, and the handoff brief.</p>
           </div>
         </article>
       </div>

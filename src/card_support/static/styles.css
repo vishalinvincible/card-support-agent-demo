@@ -189,13 +189,26 @@ h3 { margin: 22px 0 10px; font-size: 22px; }
 .field span, .slider span {
   display: flex;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   margin-bottom: 6px;
   color: var(--muted);
   font-size: 13px;
 }
 
+.field span em {
+  font-style: normal;
+  color: var(--muted);
+}
+
 .field.compact { min-width: 240px; margin: 0; }
+
+.engine-field {
+  min-width: 180px;
+  margin: 0;
+}
+
+.engine-field span { margin-bottom: 4px; }
 
 input[type="search"], select, textarea, input[type="file"] {
   width: 100%;
@@ -263,7 +276,52 @@ textarea { resize: vertical; min-height: 96px; }
   font-size: 14px;
 }
 
-.bubble { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.thread {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 160px;
+  max-height: 480px;
+  overflow-y: auto;
+  margin-top: 4px;
+  padding: 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.bubble {
+  max-width: 92%;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+}
+
+.bubble.customer {
+  align-self: flex-end;
+  background: white;
+}
+
+.bubble.agent {
+  align-self: flex-start;
+  width: min(92%, 36rem);
+  background: #fff7f2;
+  border-color: #f0d2c3;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bubble.agent.selected { border-color: var(--accent); }
+
+.bubble.agent:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.bubble.pending { opacity: 0.72; cursor: default; }
 
 .who {
   margin: 0 0 4px;
@@ -274,6 +332,8 @@ textarea { resize: vertical; min-height: 96px; }
 }
 
 .bubble p { margin: 0; }
+
+.thread .empty { margin: 0; }
 
 .badge {
   display: inline-block;
