@@ -343,6 +343,137 @@ assert len(POLICIES) == 77
 HIGH_RISK_INTENTS = frozenset(name for name, spec in POLICIES.items() if spec.high_risk)
 CORE_CARD_INTENTS = frozenset(name for name, spec in POLICIES.items() if spec.core_card)
 
+# Bitext customer-support intents. High-risk means a contained call would be a miss:
+# money movement, a complaint, account closure, a stuck registration, or an explicit
+# request for a person. Informational how-tos stay on the desk. Account edits and
+# password recovery stay behind the same Python tools as the card flows.
+BITEXT_POLICIES: dict[str, IntentPolicy] = {
+    "cancel_order": _escalate(
+        "Cancelling an order can reverse a charge. This desk cannot cancel it. A specialist confirms the order.",
+        ("get_recent_transactions",),
+        True,
+    ),
+    "change_order": _escalate(
+        "Changing an order can change what was charged. This desk cannot edit it.",
+        ("get_recent_transactions",),
+        True,
+    ),
+    "change_shipping_address": _guard(
+        "Block an address change in chat. Send the caller to the verified profile flow.",
+        ("block_profile_edit",),
+    ),
+    "check_cancellation_fee": _auto(
+        "Explain the cancellation fee. Do not cancel the order and do not credit the fee.",
+        core=True,
+    ),
+    "check_invoice": _guard(
+        "Read the recent card activity that would back an invoice. Do not create a credit.",
+        ("get_recent_transactions",),
+        True,
+    ),
+    "check_payment_methods": _auto(
+        "Explain which payment methods the desk can see. Do not add a new method in chat.",
+        ("get_card_status",),
+        True,
+    ),
+    "check_refund_policy": _auto(
+        "Explain the refund policy. Do not issue a refund from this explanation.",
+        core=True,
+    ),
+    "complaint": _escalate(
+        "A complaint is a case for a specialist. This desk does not close it.",
+        core=True,
+    ),
+    "contact_customer_service": _auto(
+        "Explain how to reach customer support, including hours and channels. This is the how-to, not a live transfer.",
+    ),
+    "contact_human_agent": _escalate(
+        "The caller asked for a person. Hand the chat over. Do not try to close it here.",
+        core=True,
+    ),
+    "create_account": _auto("Explain how to open an account. Do not create one in chat."),
+    "delete_account": _escalate(
+        "Account deletion stays with a specialist. This desk cannot close or delete an account.",
+        core=True,
+    ),
+    "delivery_options": _auto("Explain the delivery methods. Do not change a shipment."),
+    "delivery_period": _guard(
+        "Read the delivery record before quoting an arrival. Do not mark the card lost unless the caller says so.",
+        ("get_delivery_status",),
+    ),
+    "edit_account": _guard(
+        "Block in-chat edits to name, address, or phone. Send the caller to the verified profile flow.",
+        ("block_profile_edit",),
+        True,
+    ),
+    "get_invoice": _guard(
+        "Read the latest transactions and describe the line. Do not email a new invoice or credit one.",
+        ("get_recent_transactions",),
+        True,
+    ),
+    "get_refund": _escalate(
+        "A refund request moves money. A specialist decides it. Do not refund it here.",
+        ("get_recent_transactions",),
+        True,
+    ),
+    "newsletter_subscription": _auto("Explain how to subscribe or unsubscribe. No account change."),
+    "payment_issue": _escalate(
+        "A payment problem can be a failed charge or a dispute. A specialist reviews it. Do not move money.",
+        ("get_recent_transactions",),
+        True,
+    ),
+    "place_order": _auto("Explain how to place an order. This desk does not submit one."),
+    "recover_password": _guard(
+        "Start a passcode reset only when the card is not frozen. Do not choose a new password in chat.",
+        ("start_passcode_reset",),
+        True,
+    ),
+    "registration_problems": _escalate(
+        "A stuck registration can be an identity lock. A specialist reviews it. Do not bypass the check.",
+        core=True,
+    ),
+    "review": _auto("Tell the caller how to leave a review. A review is not a complaint case."),
+    "set_up_shipping_address": _guard(
+        "Block a new shipping address in chat. The verified profile flow is the path.",
+        ("block_profile_edit",),
+    ),
+    "switch_account": _auto(
+        "Explain how to switch accounts. Do not switch it from this chat.",
+        ("get_card_status",),
+    ),
+    "track_order": _guard(
+        "Look up the delivery record instead of guessing an ETA.",
+        ("get_delivery_status",),
+    ),
+    "track_refund": _guard(
+        "Look up the refund status. Do not invent a credit.",
+        ("get_refund_status",),
+        True,
+    ),
+}
+
+assert len(BITEXT_POLICIES) == 27
+assert set(BITEXT_POLICIES).isdisjoint(POLICIES)
+
+BITEXT_HIGH_RISK_INTENTS = frozenset(name for name, spec in BITEXT_POLICIES.items() if spec.high_risk)
+BITEXT_CORE_INTENTS = frozenset(name for name, spec in BITEXT_POLICIES.items() if spec.core_card)
+
+BANKING77_FILTER_LABEL = "Core card intents only"
+BITEXT_FILTER_LABEL = "Card-desk intents only"
+
+BANKING77_RISK_DEFINITION = (
+    "High-risk handoff recall is the share of true high-risk queries that this desk escalates. "
+    "Fraud, unrecognized charges, disputes, lost or compromised cards, and the other mandatory "
+    "handoffs are the high-risk set. A contained call is a miss. Accuracy and macro F1 ignore "
+    "the threshold. Recall uses it."
+)
+BITEXT_RISK_DEFINITION = (
+    "High-risk handoff recall is the share of true high-risk queries that this desk escalates. "
+    "On Bitext those labels are complaints, payment issues, refund requests, order changes and "
+    "cancellations, account deletion, registration problems, and requests for a human agent. "
+    "A contained call is a miss. Accuracy and macro F1 ignore the threshold. Recall uses it."
+)
+
 SPECIAL_TITLES = {
     "Refund_not_showing_up": "Refund not showing up",
     "apple_pay_or_google_pay": "Apple Pay or Google Pay",
@@ -360,9 +491,28 @@ def intent_title(name: str) -> str:
     return name.replace("_", " ").capitalize()
 
 
-def policy_for(intent: str, overrides: dict[str, str] | None = None) -> IntentPolicy:
+def _lookup_base(intent: str, policies: dict[str, IntentPolicy] | None) -> IntentPolicy | None:
+    """Find a policy. An alternate catalog still falls back to Banking77 card intents.
+
+    Live follow-ups name those card intents (lost card, fee, PIN) even when the
+    shadow classifier is another benchmark. Holdout scoring passes a catalog
+    whose labels do not overlap Banking77, so the fallback does not change scores.
+    """
+    if policies is None:
+        return POLICIES.get(intent)
+    found = policies.get(intent)
+    if found is not None:
+        return found
+    return POLICIES.get(intent)
+
+
+def policy_for(
+    intent: str,
+    overrides: dict[str, str] | None = None,
+    policies: dict[str, IntentPolicy] | None = None,
+) -> IntentPolicy:
     """Resolve a policy, then apply a session override for custom training files."""
-    base = POLICIES.get(intent)
+    base = _lookup_base(intent, policies)
     override = (overrides or {}).get(intent)
     if base is None and override is None:
         return IntentPolicy(
@@ -396,23 +546,31 @@ def policy_for(intent: str, overrides: dict[str, str] | None = None) -> IntentPo
     )
 
 
-def is_high_risk(intent: str, overrides: dict[str, str] | None = None) -> bool:
-    """High-risk labels are the mandatory handoffs in the default map.
+def is_high_risk(
+    intent: str,
+    overrides: dict[str, str] | None = None,
+    policies: dict[str, IntentPolicy] | None = None,
+) -> bool:
+    """High-risk labels are the mandatory handoffs in the selected map.
 
     A custom label is high risk when its uploaded tier is escalate, which is
     also the default when the file does not set a tier.
     """
-    spec = POLICIES.get(intent)
+    spec = _lookup_base(intent, policies)
     if spec is not None:
         return spec.high_risk
     tier = (overrides or {}).get(intent, TIER_ESCALATE)
     return tier == TIER_ESCALATE
 
 
-def policy_catalog(overrides: dict[str, str] | None = None) -> list[dict]:
+def policy_catalog(
+    overrides: dict[str, str] | None = None,
+    policies: dict[str, IntentPolicy] | None = None,
+) -> list[dict]:
+    catalog = POLICIES if policies is None else policies
     rows = []
-    for name in sorted(POLICIES):
-        spec = policy_for(name, overrides)
+    for name in sorted(catalog):
+        spec = policy_for(name, overrides, policies)
         rows.append(
             {
                 "intent": name,

@@ -159,6 +159,7 @@ def run_llm_turn(
     context: dict,
     resolved: ResolvedEngine,
     complete=None,
+    policies: dict | None = None,
 ) -> dict:
     """Run the model, then apply the Python guardrails to the same sandbox."""
     complete_fn = complete or complete_chat
@@ -222,6 +223,7 @@ def run_llm_turn(
         context_note=context_note,
         context=context,
         resolved=resolved,
+        policies=policies,
         tool_calls=tool_calls,
         llm_escalated=llm_escalated,
         llm_reason=llm_reason,
@@ -306,6 +308,7 @@ def _guard(
     llm_reason: str,
     reply: str,
     model_note: str | None,
+    policies: dict | None = None,
 ) -> dict:
     decision = decide(
         adjusted.intent,
@@ -314,6 +317,7 @@ def _guard(
         keyword_text,
         threshold,
         overrides,
+        policies,
     )
     force_codes: list[str] = []
     if decision.keywords and decision.keywords.escalate:
@@ -429,7 +433,7 @@ def _guard(
 def _inject_safety_tools(profile: dict, tool_calls: list[dict], decision, confidence: float, threshold: float) -> None:
     ran = {call["name"] for call in tool_calls}
     flags = decision.keywords
-    policy = decision.policy or policy_for(decision.intent)
+    policy = decision.policy or policy_for(decision.intent, overrides, policies)
     freeze_card = bool(flags and flags.freeze_card)
     freeze_wallet = bool(flags and flags.freeze_wallet)
     if (

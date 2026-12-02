@@ -38,7 +38,11 @@ class SimulateRequest(BaseModel):
 
 
 class DatasetRequest(BaseModel):
-    dataset: str = Field(pattern="^(banking77|custom|batch)$")
+    dataset: str = Field(pattern="^(banking77|bitext|custom|batch)$")
+
+
+class BenchmarkRequest(BaseModel):
+    dataset: str = Field(pattern="^(banking77|bitext|custom)$")
 
 
 def create_app(engine: Engine | None = None) -> FastAPI:
@@ -103,6 +107,10 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     @app.post("/api/dataset")
     def select_dataset(body: DatasetRequest) -> dict:
         return _call(lambda: _select(app.state.engine, body.dataset))
+
+    @app.post("/api/benchmark")
+    def select_benchmark(body: BenchmarkRequest) -> dict:
+        return _call(lambda: app.state.engine.use_benchmark(body.dataset))
 
     @app.post("/api/upload/batch")
     async def upload_batch(

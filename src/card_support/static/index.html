@@ -41,6 +41,11 @@
             <h2>Live triage</h2>
           </header>
           <p class="hint">Each synthetic cardholder has a separate chat. Profiles stand in for the IVR check. This is an in-memory sandbox on this laptop. Nothing real is modified.</p>
+          <label class="field" for="benchmark">
+            <span>Active benchmark</span>
+            <select id="benchmark"></select>
+          </label>
+          <p class="hint" id="benchmark-note"></p>
           <div class="profiles" id="profiles"></div>
           <p class="hint" id="sandbox-note">New conversation clears this chat and restores the starting profile.</p>
           <div id="conversation" class="thread" role="log" aria-label="Conversation with the selected cardholder"></div>
@@ -98,6 +103,7 @@
             <span>Which calls to price</span>
             <select id="dataset"></select>
           </label>
+          <p class="hint" id="dataset-note"></p>
           <div class="sliders">
             <label class="slider" for="volume">
               <span>Monthly call volume <strong id="volume-value"></strong></span>
@@ -143,6 +149,7 @@
             <select id="eval-dataset"></select>
           </label>
         </header>
+        <p class="hint" id="eval-size"></p>
         <p class="hint" id="eval-definition"></p>
         <div class="kpi-grid" id="eval-metrics"></div>
         <h3>Confusion highlights</h3>
@@ -156,7 +163,7 @@
           </div>
           <label class="check" for="core-only">
             <input id="core-only" type="checkbox" checked />
-            <span>Core card intents only</span>
+            <span id="core-only-label">Core card intents only</span>
           </label>
         </header>
         <label class="field" for="policy-filter">

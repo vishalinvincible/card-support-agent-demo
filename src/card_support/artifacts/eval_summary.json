@@ -1,8 +1,12 @@
 {
   "dataset": "PolyAI Banking77",
+  "dataset_id": "banking77",
   "attribution": "Banking77 by PolyAI, licensed CC BY 4.0. Train and test CSV files are fetched from the PolyAI task-specific-datasets repository.",
+  "license": "CC BY 4.0",
+  "total_rows": 13083,
   "train_rows": 10003,
   "test_rows": 3080,
+  "split": "official PolyAI train and test files",
   "labels": 77,
   "accuracy": 0.905195,
   "macro_f1": 0.905465,

@@ -179,6 +179,14 @@ def build_reply(profile: dict, route, tool_calls: list[dict], prior: dict | None
             f"{who}, there is no pending transfer to cancel on the {card}. "
             "Posted transfers stay posted. I did not reverse one."
         )
+    if not route.escalated and route.intent in {"check_invoice", "get_invoice"}:
+        transactions = _find(tool_calls, "get_recent_transactions")
+        if transactions is not None:
+            return _transaction_reply(who, card, transactions)
+    if not route.escalated and route.intent == "track_refund":
+        refunds = _find(tool_calls, "get_refund_status")
+        if refunds is not None:
+            return _refund_status_reply(who, card, refunds)
     if route.escalated:
         return _escalation_reply(who, card, route, status, decline, prior)
     if status and route.intent == "visa_or_mastercard":
@@ -283,11 +291,52 @@ def _delivery_reply(who: str, card: str, delivery: dict, prior: dict) -> str:
     return " ".join(parts)
 
 
+def _transaction_reply(who: str, card: str, transactions: dict) -> str:
+    rows = transactions.get("transactions") or []
+    if not rows:
+        return (
+            f"{who}, I do not see recent transactions on the {card}, "
+            "so there is no invoice line to read from this desk. I did not create a credit."
+        )
+    first = rows[0]
+    return (
+        f"{who}, the latest line on the {card} is {first['merchant']} for {money(first['amount_usd'])} "
+        f"on {pretty_date(first['date'])}, status {first['status']}. I did not create an invoice or a credit."
+    )
+
+
+def _refund_status_reply(who: str, card: str, refunds: dict) -> str:
+    rows = refunds.get("refunds") or []
+    if not rows:
+        return f"{who}, I do not see a refund in progress on the {card}. I did not create one."
+    item = rows[0]
+    detail = item.get("detail") or ""
+    extra = f" {detail}" if detail else ""
+    return (
+        f"{who}, the refund from {item['merchant']} for {money(item['amount_usd'])} "
+        f"is {item['status']}.{extra} I did not create a new credit."
+    )
+
+
 def _escalation_reply(who: str, card: str, route, status: dict | None, decline: dict | None, prior: dict) -> str:
     if prior.get("prior_escalated"):
         lead = f"{who}, the specialist still has this call."
     else:
         lead = f"{who}, a specialist needs to take this from here."
+    if route.intent == "delete_account":
+        return f"{lead} I cannot delete the account or close the profile from this desk."
+    if route.intent == "get_refund":
+        return f"{lead} I did not refund any charge. A specialist has to approve money back."
+    if route.intent == "payment_issue":
+        return f"{lead} I did not move any money. They will review the payment problem."
+    if route.intent == "complaint":
+        return f"{lead} I logged that this is a complaint. I did not decide it."
+    if route.intent == "contact_human_agent":
+        return f"{lead} You asked for a person, so I am handing this chat over."
+    if route.intent in {"cancel_order", "change_order"}:
+        return f"{lead} I cannot cancel or change an order from this desk."
+    if route.intent == "registration_problems":
+        return f"{lead} I cannot finish a stuck registration or bypass the sign-up check from this chat."
     if route.intent == "compromised_card":
         return (
             f"{lead} I did not freeze the {card} from this report. "
@@ -349,6 +398,14 @@ def _next_step(intent: str, tool_calls: list[dict], card: dict) -> str:
         "extra_charge_on_statement": "Review the statement line that the auto-waiver would not credit.",
         "transfer_fee_charged": "Review the transfer fee. The auto-waiver cap still applies.",
         "pin_blocked": "The card is frozen or the unblock did not run. Verify the caller, then clear the PIN if policy allows.",
+        "delete_account": "Verify identity, explain any remaining balance, and complete closure only on the approved path.",
+        "get_refund": "Confirm the charge and open a refund only if policy allows. Do not credit it from this brief alone.",
+        "payment_issue": "Review the payment error with the caller. Do not move money until the case is confirmed.",
+        "complaint": "Take the complaint as a case. Do not close it from this desk.",
+        "contact_human_agent": "The caller asked for a person. Continue the call yourself.",
+        "cancel_order": "Confirm the order and cancel it only on the approved path. Do not reverse a posted charge here.",
+        "change_order": "Confirm which item should change. Do not edit the order from this brief alone.",
+        "registration_problems": "Run the manual sign-up review. Do not bypass the failed check.",
     }
     if intent in steps:
         return steps[intent]

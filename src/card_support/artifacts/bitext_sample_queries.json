@@ -1,0 +1,164 @@
+[
+  {
+    "text": "issue with payments",
+    "intent": "payment_issue",
+    "title": "Payment issue",
+    "core_card": true
+  },
+  {
+    "text": "receiving rebate",
+    "intent": "get_refund",
+    "title": "Get refund",
+    "core_card": true
+  },
+  {
+    "text": "refund status",
+    "intent": "track_refund",
+    "title": "Track refund",
+    "core_card": true
+  },
+  {
+    "text": "close pro account",
+    "intent": "delete_account",
+    "title": "Delete account",
+    "core_card": true
+  },
+  {
+    "text": "file reclamation",
+    "intent": "complaint",
+    "title": "Complaint",
+    "core_card": true
+  },
+  {
+    "text": "talk to person",
+    "intent": "contact_human_agent",
+    "title": "Contact human agent",
+    "core_card": true
+  },
+  {
+    "text": "password recovery",
+    "intent": "recover_password",
+    "title": "Recover password",
+    "core_card": true
+  },
+  {
+    "text": "cancel purchase00123842",
+    "intent": "cancel_order",
+    "title": "Cancel order",
+    "core_card": true
+  },
+  {
+    "text": "find bill #12588",
+    "intent": "check_invoice",
+    "title": "Check invoice",
+    "core_card": true
+  },
+  {
+    "text": "delivery period",
+    "intent": "delivery_period",
+    "title": "Delivery period",
+    "core_card": false
+  },
+  {
+    "text": "updating pro account",
+    "intent": "edit_account",
+    "title": "Edit account",
+    "core_card": true
+  },
+  {
+    "text": "wanna see ur refund polcy",
+    "intent": "check_refund_policy",
+    "title": "Check refund policy",
+    "core_card": true
+  },
+  {
+    "text": "modify order00004587345",
+    "intent": "change_order",
+    "title": "Change order",
+    "core_card": true
+  },
+  {
+    "text": "updating address",
+    "intent": "change_shipping_address",
+    "title": "Change shipping address",
+    "core_card": false
+  },
+  {
+    "text": "withdrawal hcarge",
+    "intent": "check_cancellation_fee",
+    "title": "Check cancellation fee",
+    "core_card": true
+  },
+  {
+    "text": "check payment options",
+    "intent": "check_payment_methods",
+    "title": "Check payment methods",
+    "core_card": true
+  },
+  {
+    "text": "customer support number",
+    "intent": "contact_customer_service",
+    "title": "Contact customer service",
+    "core_card": false
+  },
+  {
+    "text": "create gold account",
+    "intent": "create_account",
+    "title": "Create account",
+    "core_card": false
+  },
+  {
+    "text": "do ya ship toFinland",
+    "intent": "delivery_options",
+    "title": "Delivery options",
+    "core_card": false
+  },
+  {
+    "text": "get bill #00108",
+    "intent": "get_invoice",
+    "title": "Get invoice",
+    "core_card": true
+  },
+  {
+    "text": "sign up to the newsletter",
+    "intent": "newsletter_subscription",
+    "title": "Newsletter subscription",
+    "core_card": false
+  },
+  {
+    "text": "order anitem",
+    "intent": "place_order",
+    "title": "Place order",
+    "core_card": false
+  },
+  {
+    "text": "registration issue",
+    "intent": "registration_problems",
+    "title": "Registration problems",
+    "core_card": true
+  },
+  {
+    "text": "review",
+    "intent": "review",
+    "title": "Review",
+    "core_card": false
+  },
+  {
+    "text": "se up new delivery address",
+    "intent": "set_up_shipping_address",
+    "title": "Set up shipping address",
+    "core_card": false
+  },
+  {
+    "text": "using gold account",
+    "intent": "switch_account",
+    "title": "Switch account",
+    "core_card": false
+  },
+  {
+    "text": "tracking order",
+    "intent": "track_order",
+    "title": "Track order",
+    "core_card": false
+  }
+]
