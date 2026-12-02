@@ -19,7 +19,13 @@ from card_support.config import (
     THRESHOLD_MAX,
     THRESHOLD_MIN,
 )
-from card_support.dataset import ATTRIBUTION
+from card_support.dataset import (
+    ATTRIBUTION,
+    BANKING77_TOTAL_ROWS,
+    BITEXT_ATTRIBUTION,
+    BITEXT_EXPECTED_ROWS,
+    BITEXT_LICENSE,
+)
 from card_support.metrics import high_risk_recall, multiclass_brier, score_classification
 from card_support.model import fit_intent_model, load_model
 from card_support.paths import artifact_dir, samples_dir
@@ -28,7 +34,22 @@ import card_support.providers as provider_runtime
 from card_support.context import interpret_followup
 from card_support.phrasing import maybe_rephrase, phrasing_available
 from card_support.providers import ProviderError
-from card_support.policy import CORE_CARD_INTENTS, POLICIES, TIER_LABELS, intent_title, is_high_risk, policy_catalog, policy_for
+from card_support.policy import (
+    BANKING77_FILTER_LABEL,
+    BANKING77_RISK_DEFINITION,
+    BITEXT_FILTER_LABEL,
+    BITEXT_POLICIES,
+    BITEXT_RISK_DEFINITION,
+    CORE_CARD_INTENTS,
+    POLICIES,
+    TIER_LABELS,
+    intent_title,
+    is_high_risk,
+    policy_catalog,
+    policy_for,
+)
+
+COMBINED_ATTRIBUTION = f"{ATTRIBUTION} {BITEXT_ATTRIBUTION}"
 from card_support.profiles import get_profile, list_profiles, public_profile
 from card_support.records import ScoredRow
 from card_support.routing import SANDBOX_NOTE, Prediction, decide, resolve_turn
@@ -44,87 +65,182 @@ ASSUMPTIONS_NOTE = (
 class Engine:
     def __init__(self) -> None:
         self.lock = threading.RLock()
-        artifacts = artifact_dir()
-        model_path = artifacts / "intent_model.joblib"
-        cache_path = artifacts / "banking77_test_cache.json"
-        summary_path = artifacts / "eval_summary.json"
-        samples_path = artifacts / "sample_queries.json"
-        if not model_path.exists() or not cache_path.exists():
-            raise FileNotFoundError(
-                "The trained Banking77 model is missing. From the repo, run: uv run card-support train"
-            )
-        self.default_model = load_model(model_path)
-        self.default_rows = [ScoredRow.from_json(row) for row in json.loads(cache_path.read_text(encoding="utf-8"))]
-        self.default_summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.exists() else {}
-        self.default_samples = (
-            json.loads(samples_path.read_text(encoding="utf-8")) if samples_path.exists() else []
-        )
-        self.default_scores = {
-            "accuracy": self.default_summary.get("accuracy"),
-            "macro_f1": self.default_summary.get("macro_f1"),
-            "brier": self.default_summary.get("brier"),
-            "labeled_rows": self.default_summary.get("test_rows", len(self.default_rows)),
-            "confusion_highlights": self.default_summary.get("confusion_highlights") or [],
+        self.builtins = {
+            "banking77": self._load_builtin(
+                dataset_id="banking77",
+                label="Banking77",
+                model_label="Banking77",
+                model_file="intent_model.joblib",
+                cache_file="banking77_test_cache.json",
+                summary_file="eval_summary.json",
+                samples_file="sample_queries.json",
+                policies=POLICIES,
+                scored_by="Banking77 model, official test split",
+                license_name="CC BY 4.0",
+                attribution=ATTRIBUTION,
+                filter_label=BANKING77_FILTER_LABEL,
+                definition=BANKING77_RISK_DEFINITION,
+                total_fallback=BANKING77_TOTAL_ROWS,
+            ),
+            "bitext": self._load_builtin(
+                dataset_id="bitext",
+                label="Bitext Customer Support",
+                model_label="Bitext Customer Support",
+                model_file="bitext_intent_model.joblib",
+                cache_file="bitext_test_cache.json",
+                summary_file="bitext_eval_summary.json",
+                samples_file="bitext_sample_queries.json",
+                policies=BITEXT_POLICIES,
+                scored_by="Bitext model, stratified holdout",
+                license_name=BITEXT_LICENSE,
+                attribution=BITEXT_ATTRIBUTION,
+                filter_label=BITEXT_FILTER_LABEL,
+                definition=BITEXT_RISK_DEFINITION,
+                total_fallback=BITEXT_EXPECTED_ROWS,
+            ),
         }
+        self.custom_model = None
         self.reset()
+
+    def _load_builtin(
+        self,
+        *,
+        dataset_id: str,
+        label: str,
+        model_label: str,
+        model_file: str,
+        cache_file: str,
+        summary_file: str,
+        samples_file: str,
+        policies: dict,
+        scored_by: str,
+        license_name: str,
+        attribution: str,
+        filter_label: str,
+        definition: str,
+        total_fallback: int,
+    ) -> dict:
+        artifacts = artifact_dir()
+        model_path = artifacts / model_file
+        cache_path = artifacts / cache_file
+        summary_path = artifacts / summary_file
+        samples_path = artifacts / samples_file
+        if not model_path.exists() or not cache_path.exists() or not summary_path.exists():
+            raise FileNotFoundError(
+                f"The trained {label} model is missing. From the repo, run: "
+                "uv run card-support train --dataset all"
+            )
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        rows = [ScoredRow.from_json(row) for row in json.loads(cache_path.read_text(encoding="utf-8"))]
+        samples = json.loads(samples_path.read_text(encoding="utf-8")) if samples_path.exists() else []
+        total_rows = int(summary.get("total_rows") or total_fallback)
+        train_rows = int(summary.get("train_rows") or 0)
+        test_rows = int(summary.get("test_rows") or len(rows))
+        return {
+            "id": dataset_id,
+            "label": label,
+            "model_label": model_label,
+            "detail": f"{total_rows:,} total records, {test_rows:,} holdout.",
+            "scored_by": scored_by,
+            "filename": None,
+            "builtin": True,
+            "model": load_model(model_path),
+            "rows": rows,
+            "samples": samples,
+            "scores": {
+                "accuracy": summary.get("accuracy"),
+                "macro_f1": summary.get("macro_f1"),
+                "brier": summary.get("brier"),
+                "labeled_rows": summary.get("test_rows", len(rows)),
+                "confusion_highlights": summary.get("confusion_highlights") or [],
+            },
+            "overrides": {},
+            "policies": policies,
+            "total_rows": total_rows,
+            "train_rows": train_rows,
+            "test_rows": test_rows,
+            "license": summary.get("license") or license_name,
+            "attribution": summary.get("attribution") or attribution,
+            "filter_label": filter_label,
+            "definition": definition,
+        }
 
     def reset(self) -> dict:
         with self.lock:
-            self.model = self.default_model
-            self.overrides = {}
             self.custom = None
+            self.custom_model = None
             self.batch = None
             self.pnl_dataset = "banking77"
-            self.model_custom = False
-            self.model_label = "Banking77"
-            self.model_filename = None
             self.sessions = {}
+            self._activate_locked("banking77")
         return self.status()
+
+    def use_benchmark(self, dataset_id: str) -> dict:
+        with self.lock:
+            self._activate_locked(dataset_id)
+        return self.status()
+
+    def _activate_locked(self, dataset_id: str) -> None:
+        if dataset_id == "custom":
+            if not self.custom or self.custom_model is None:
+                raise ValueError("No custom model is loaded. Train on a labeled file, or pick a built-in benchmark.")
+            self.model = self.custom_model
+            self.overrides = dict(self.custom["overrides"])
+            self.policies = self.custom["policies"]
+            self.model_custom = True
+            self.model_label = self.custom["model_label"]
+            self.model_filename = self.custom["filename"]
+            self.active_id = "custom"
+            return
+        bundle = self.builtins.get(dataset_id)
+        if bundle is None:
+            raise ValueError("Benchmark must be banking77, bitext, or custom.")
+        self.model = bundle["model"]
+        self.overrides = {}
+        self.policies = bundle["policies"]
+        self.model_custom = False
+        self.model_label = bundle["model_label"]
+        self.model_filename = None
+        self.active_id = dataset_id
 
     def status(self) -> dict:
         with self.lock:
-            datasets = [
-                {
-                    "id": "banking77",
-                    "label": "Banking77 test set",
-                    "detail": "Scored by the default model shipped with this repo.",
-                    "available": True,
-                    "rows": len(self.default_rows),
-                }
-            ]
+            datasets = [self._public_dataset(self.builtins["banking77"]), self._public_dataset(self.builtins["bitext"])]
             if self.custom:
-                datasets.append(
-                    {
-                        "id": "custom",
-                        "label": "Uploaded training holdout",
-                        "detail": self.custom["filename"],
-                        "available": True,
-                        "rows": len(self.custom["rows"]),
-                    }
-                )
+                datasets.append(self._public_dataset(self.custom))
+            benchmarks = list(datasets)
             if self.batch:
-                datasets.append(
-                    {
-                        "id": "batch",
-                        "label": "Uploaded batch",
-                        "detail": self.batch["filename"],
-                        "available": True,
-                        "rows": len(self.batch["rows"]),
-                    }
-                )
+                datasets.append(self._public_dataset(self.batch))
             return {
                 "model_label": self.model_label,
                 "model_custom": self.model_custom,
                 "model_filename": self.model_filename,
+                "active_benchmark": self.active_id,
                 "phrasing_available": phrasing_available(),
                 "pnl_dataset": self.pnl_dataset if self._has_dataset(self.pnl_dataset) else "banking77",
-                "scorecard_dataset": "custom" if self.model_custom else "banking77",
+                "scorecard_dataset": self.active_id,
                 "datasets": datasets,
-                "attribution": ATTRIBUTION,
+                "benchmarks": benchmarks,
+                "attribution": COMBINED_ATTRIBUTION,
             }
 
+    def _public_dataset(self, bundle: dict) -> dict:
+        return {
+            "id": bundle["id"],
+            "label": bundle["label"],
+            "detail": bundle.get("detail") or "",
+            "available": True,
+            "rows": len(bundle["rows"]),
+            "total_rows": bundle.get("total_rows"),
+            "train_rows": bundle.get("train_rows"),
+            "test_rows": bundle.get("test_rows"),
+            "license": bundle.get("license"),
+            "builtin": bool(bundle.get("builtin")),
+            "attribution": bundle.get("attribution"),
+        }
+
     def _has_dataset(self, dataset_id: str) -> bool:
-        if dataset_id == "banking77":
+        if dataset_id in self.builtins:
             return True
         if dataset_id == "custom":
             return self.custom is not None
@@ -135,8 +251,10 @@ class Engine:
     def bootstrap(self) -> dict:
         status = self.status()
         with self.lock:
-            samples = self.custom["samples"] if self.custom else self.default_samples
+            samples = self._active_samples_locked()
             overrides = dict(self.overrides)
+            policies = self.policies
+        catalog = self._catalog(overrides, policies)
         return {
             "product": {
                 "name": "Card Desk",
@@ -150,9 +268,9 @@ class Engine:
             },
             "profiles": list_profiles(),
             "samples": samples,
-            "policy": self._catalog(overrides),
-            "core_card_count": len(CORE_CARD_INTENTS),
-            "intent_count": len(POLICIES),
+            "policy": catalog,
+            "core_card_count": sum(1 for row in catalog if row["core_card"]),
+            "intent_count": len(catalog),
             "defaults": {
                 "threshold": DEFAULT_THRESHOLD,
                 "threshold_min": THRESHOLD_MIN,
@@ -166,13 +284,19 @@ class Engine:
             "tier_labels": TIER_LABELS,
         }
 
-    def _catalog(self, overrides: dict[str, str]) -> list[dict]:
-        rows = policy_catalog(overrides)
+    def _active_samples_locked(self) -> list[dict]:
+        if self.active_id == "custom" and self.custom:
+            return list(self.custom["samples"])
+        bundle = self.builtins.get(self.active_id) or self.builtins["banking77"]
+        return list(bundle["samples"])
+
+    def _catalog(self, overrides: dict[str, str], policies: dict | None = None) -> list[dict]:
+        rows = policy_catalog(overrides, policies)
         known = {row["intent"] for row in rows}
         for intent in sorted(overrides):
             if intent in known:
                 continue
-            spec = policy_for(intent, overrides)
+            spec = policy_for(intent, overrides, policies)
             rows.append(
                 {
                     "intent": intent,
@@ -180,7 +304,7 @@ class Engine:
                     "tier": spec.tier,
                     "tier_label": spec.tier_label,
                     "always_escalate": spec.always_escalate,
-                    "high_risk": is_high_risk(intent, overrides),
+                    "high_risk": is_high_risk(intent, overrides, policies),
                     "core_card": False,
                     "tools": list(spec.tools),
                     "summary": spec.summary,
@@ -269,13 +393,14 @@ class Engine:
         with self.lock:
             model = self.model
             overrides = dict(self.overrides)
+            policies = self.policies
         prediction = model.predict_one(message)
         resolved = provider_runtime.resolve_provider(engine, ollama_model)
         with self.lock:
             session = self._session(customer_id)
             history = [dict(item) for item in session["memory"]]
             prior_turns = [dict(turn) for turn in session["turns"]]
-            follow = interpret_followup(message, history, prediction, threshold_n)
+            follow = interpret_followup(message, history, prediction, threshold_n, policies)
             if follow is not None:
                 adjusted = Prediction(follow.intent, follow.confidence, [(follow.intent, follow.confidence)])
                 keyword_text = f"{message}{follow.keyword_suffix}"
@@ -302,7 +427,16 @@ class Engine:
             prior = self._prior(history)
             if resolved.provider == "offline":
                 result = self._offline_turn(
-                    message, session["sandbox"], adjusted, keyword_text, threshold_n, overrides, prior, context_note, rephrase
+                    message,
+                    session["sandbox"],
+                    adjusted,
+                    keyword_text,
+                    threshold_n,
+                    overrides,
+                    prior,
+                    context_note,
+                    rephrase,
+                    policies,
                 )
                 result["engine"] = resolved.as_dict()
             else:
@@ -319,6 +453,7 @@ class Engine:
                         context_note=context_note,
                         context=context,
                         resolved=resolved,
+                        policies=policies,
                     )
                 except ProviderError:
                     result = self._offline_turn(
@@ -331,6 +466,7 @@ class Engine:
                         prior,
                         context_note,
                         rephrase,
+                        policies,
                     )
                     result["engine"] = {
                         "provider": "offline",
@@ -357,6 +493,7 @@ class Engine:
         prior: dict,
         context_note: str | None,
         rephrase: bool,
+        policies: dict | None = None,
     ) -> dict:
         result = resolve_turn(
             adjusted,
@@ -367,6 +504,7 @@ class Engine:
             prior=prior,
             context_note=context_note,
             keyword_text=keyword_text,
+            policies=policies,
         )
         facts = {
             "tier": result["tier"],
@@ -420,22 +558,28 @@ class Engine:
             bundle = self._bundle(dataset_id)
             self.pnl_dataset = dataset_id
             overrides = bundle["overrides"]
+            policies = bundle.get("policies")
             rows = bundle["rows"]
-        stats = project(rows, volume, human, auto, threshold_n, overrides)
-        curve = threshold_curve(rows, volume, human, auto, threshold_n, overrides)
+        stats = project(rows, volume, human, auto, threshold_n, overrides, policies)
+        curve = threshold_curve(rows, volume, human, auto, threshold_n, overrides, policies)
         stats["dataset_id"] = bundle["id"]
         stats["dataset_label"] = bundle["label"]
         stats["scored_by"] = bundle["scored_by"]
+        stats["total_rows"] = bundle.get("total_rows")
+        stats["train_rows"] = bundle.get("train_rows")
+        stats["test_rows"] = bundle.get("test_rows")
+        stats["license"] = bundle.get("license")
         stats["curve"] = curve
         return stats
 
     def evaluation(self, threshold: float, dataset: str | None) -> dict:
         _volume, _human, _auto, threshold_n = validate_pnl(0, 0, 0, threshold)
         with self.lock:
-            dataset_id = dataset or ("custom" if self.model_custom else "banking77")
+            dataset_id = dataset or self.active_id
             bundle = self._bundle(dataset_id)
-        risk = high_risk_recall(bundle["rows"], threshold_n, bundle["overrides"])
-        stats = route_stats(bundle["rows"], threshold_n, bundle["overrides"])
+            policy_rows = self._catalog(bundle.get("overrides") or {}, bundle.get("policies"))
+        risk = high_risk_recall(bundle["rows"], threshold_n, bundle["overrides"], bundle.get("policies"))
+        stats = route_stats(bundle["rows"], threshold_n, bundle["overrides"], bundle.get("policies"))
         scores = bundle["scores"]
         return {
             "dataset_id": bundle["id"],
@@ -443,6 +587,11 @@ class Engine:
             "scored_by": bundle["scored_by"],
             "filename": bundle.get("filename"),
             "rows": len(bundle["rows"]),
+            "total_rows": bundle.get("total_rows"),
+            "train_rows": bundle.get("train_rows"),
+            "test_rows": bundle.get("test_rows"),
+            "license": bundle.get("license"),
+            "attribution": bundle.get("attribution"),
             "labeled_rows": scores.get("labeled_rows") or 0,
             "threshold": threshold_n,
             "accuracy": scores.get("accuracy"),
@@ -457,12 +606,14 @@ class Engine:
                 "guardrailed_action": stats["guardrailed_pct"],
                 "escalate": stats["escalated_pct"],
             },
-            "definition": (
-                "High-risk handoff recall is the share of true high-risk queries that this desk escalates. "
-                "Fraud, unrecognized charges, disputes, lost or compromised cards, and the other mandatory "
-                "handoffs are the high-risk set. A contained call is a miss. Accuracy and macro F1 ignore "
-                "the threshold. Recall uses it."
-            ),
+            "definition": bundle.get("definition") or BANKING77_RISK_DEFINITION,
+            "policy": policy_rows,
+            "policy_meta": {
+                "intent_count": len(policy_rows),
+                "core_count": sum(1 for row in policy_rows if row["core_card"]),
+                "filter_label": bundle.get("filter_label") or BANKING77_FILTER_LABEL,
+                "dataset_label": bundle["label"],
+            },
         }
 
     def upload_batch(self, filename: str, raw: bytes, threshold: float) -> dict:
@@ -472,7 +623,10 @@ class Engine:
         with self.lock:
             model = self.model
             overrides = dict(self.overrides)
+            policies = self.policies
             model_label = self.model_label
+            definition = self._active_definition_locked()
+            filter_label = self._active_filter_locked()
         predictions = model.predict_many([row["text"] for row in parsed])
         scored = [
             ScoredRow(
@@ -487,17 +641,22 @@ class Engine:
         ]
         scores = score_classification(scored)
         scores["brier"] = None
-        summary = self._batch_summary(scored, threshold_n, overrides, filename or "upload.csv", model_label)
-        csv_text = self._scored_csv(scored, threshold_n, overrides)
+        summary = self._batch_summary(scored, threshold_n, overrides, policies, filename or "upload.csv", model_label)
+        csv_text = self._scored_csv(scored, threshold_n, overrides, policies)
         with self.lock:
             self.batch = {
                 "id": "batch",
                 "filename": filename or "upload.csv",
                 "label": f"Uploaded batch ({filename or 'upload.csv'})",
+                "detail": filename or "upload.csv",
                 "scored_by": model_label,
+                "builtin": False,
                 "rows": scored,
                 "scores": scores,
                 "overrides": overrides,
+                "policies": policies,
+                "definition": definition,
+                "filter_label": filter_label,
                 "csv": csv_text,
                 "summary": summary,
             }
@@ -556,26 +715,37 @@ class Engine:
             if len(samples) >= 12:
                 break
         safe_name = filename or "labeled.csv"
+        model_label = f"Custom model ({safe_name})"
         with self.lock:
-            self.model = model
-            self.overrides = overrides
-            self.model_custom = True
-            self.model_label = f"Custom model ({safe_name})"
-            self.model_filename = safe_name
+            self.custom_model = model
             self.custom = {
                 "id": "custom",
                 "filename": safe_name,
                 "label": f"Uploaded training holdout ({safe_name})",
+                "model_label": model_label,
+                "detail": safe_name,
                 "scored_by": f"Custom model trained on the other rows of {safe_name}",
+                "builtin": False,
                 "rows": scored,
                 "scores": scores,
                 "overrides": overrides,
+                "policies": POLICIES,
                 "samples": samples,
+                "total_rows": len(texts),
                 "train_rows": len(x_train),
                 "test_rows": len(x_test),
+                "license": None,
+                "attribution": None,
+                "filter_label": BANKING77_FILTER_LABEL,
+                "definition": (
+                    "High-risk handoff recall is the share of true high-risk queries that this desk escalates. "
+                    "Known high-risk labels stay high risk. A custom label counts as high risk when its tier is escalate. "
+                    "A contained call is a miss. Accuracy and macro F1 ignore the threshold. Recall uses it."
+                ),
             }
             self.batch = None
             self.pnl_dataset = "custom"
+            self._activate_locked("custom")
         evaluation = self.evaluation(DEFAULT_THRESHOLD, "custom")
         return {
             "filename": safe_name,
@@ -603,31 +773,43 @@ class Engine:
             raise ValueError("The sample file is missing from the package.")
         return name, path.read_bytes()
 
+    def _active_definition_locked(self) -> str:
+        if self.active_id == "custom" and self.custom:
+            return self.custom["definition"]
+        bundle = self.builtins.get(self.active_id) or self.builtins["banking77"]
+        return bundle["definition"]
+
+    def _active_filter_locked(self) -> str:
+        if self.active_id == "custom" and self.custom:
+            return self.custom["filter_label"]
+        bundle = self.builtins.get(self.active_id) or self.builtins["banking77"]
+        return bundle["filter_label"]
+
     def _bundle(self, dataset_id: str) -> dict:
-        if dataset_id == "banking77":
-            return {
-                "id": "banking77",
-                "label": "Banking77 test set",
-                "scored_by": "Banking77 default model",
-                "filename": None,
-                "rows": self.default_rows,
-                "scores": self.default_scores,
-                "overrides": {},
-            }
+        if dataset_id in self.builtins:
+            return self.builtins[dataset_id]
         if dataset_id == "custom":
             if not self.custom:
-                raise ValueError("No custom model is loaded. Train on a labeled file, or use the Banking77 test set.")
+                raise ValueError("No custom model is loaded. Train on a labeled file, or pick Banking77 or Bitext.")
             return self.custom
         if dataset_id == "batch":
             if not self.batch:
                 raise ValueError("No batch is loaded. Upload a CSV or JSONL file first.")
             return self.batch
-        raise ValueError("Dataset must be banking77, custom, or batch.")
+        raise ValueError("Dataset must be banking77, bitext, custom, or batch.")
 
-    def _batch_summary(self, rows: list[ScoredRow], threshold: float, overrides: dict, filename: str, model_label: str) -> dict:
-        stats = route_stats(rows, threshold, overrides)
+    def _batch_summary(
+        self,
+        rows: list[ScoredRow],
+        threshold: float,
+        overrides: dict,
+        policies: dict | None,
+        filename: str,
+        model_label: str,
+    ) -> dict:
+        stats = route_stats(rows, threshold, overrides, policies)
         scores = score_classification(rows)
-        risk = high_risk_recall(rows, threshold, overrides)
+        risk = high_risk_recall(rows, threshold, overrides, policies)
         low_confidence_count = sum(1 for row in rows if row.confidence < threshold)
         return {
             "filename": filename,
@@ -646,7 +828,13 @@ class Engine:
             "note": "Batch scoring uses the policy router. It does not post ledger changes.",
         }
 
-    def _scored_csv(self, rows: list[ScoredRow], threshold: float, overrides: dict[str, str]) -> str:
+    def _scored_csv(
+        self,
+        rows: list[ScoredRow],
+        threshold: float,
+        overrides: dict[str, str],
+        policies: dict | None = None,
+    ) -> str:
         buffer = io.StringIO()
         writer = csv.writer(buffer)
         writer.writerow(
@@ -666,8 +854,8 @@ class Engine:
             ]
         )
         for row in rows:
-            decision = decide(row.pred_intent, row.confidence, row.top3, row.text, threshold, overrides)
-            high = bool(row.true_intent) and is_high_risk(row.true_intent or "", overrides)
+            decision = decide(row.pred_intent, row.confidence, row.top3, row.text, threshold, overrides, policies)
+            high = bool(row.true_intent) and is_high_risk(row.true_intent or "", overrides, policies)
             writer.writerow(
                 [
                     row.text,

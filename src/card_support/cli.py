@@ -16,8 +16,20 @@ def main(argv: list[str] | None = None) -> None:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
 
-    sub.add_parser("train", help="Download Banking77 and retrain the committed model")
-    sub.add_parser("eval", help="Print the committed Banking77 scorecard")
+    train = sub.add_parser("train", help="Download a public dataset and retrain its committed model")
+    train.add_argument(
+        "--dataset",
+        choices=("banking77", "bitext", "all"),
+        default="all",
+        help="banking77, bitext (26,872 rows), or all",
+    )
+    evaluate = sub.add_parser("eval", help="Print a committed scorecard")
+    evaluate.add_argument(
+        "--dataset",
+        choices=("banking77", "bitext", "all"),
+        default="all",
+        help="banking77, bitext, or all",
+    )
 
     args = parser.parse_args(argv)
     if args.command == "serve":
@@ -26,16 +38,24 @@ def main(argv: list[str] | None = None) -> None:
         uvicorn.run("card_support.server:app", host=args.host, port=args.port, reload=False)
         return
     if args.command == "train":
-        from card_support.train import train_default
+        from card_support.train import train_selected
 
-        train_default()
+        train_selected(args.dataset)
         return
     if args.command == "eval":
-        summary_path = artifact_dir() / "eval_summary.json"
-        if not summary_path.exists():
-            raise SystemExit("No scorecard yet. Run: uv run card-support train")
-        summary = json.loads(summary_path.read_text(encoding="utf-8"))
-        print(json.dumps(summary, indent=2))
+        names = ["banking77", "bitext"] if args.dataset == "all" else [args.dataset]
+        files = {
+            "banking77": artifact_dir() / "eval_summary.json",
+            "bitext": artifact_dir() / "bitext_eval_summary.json",
+        }
+        missing = [name for name in names if not files[name].exists()]
+        if missing:
+            raise SystemExit(f"No scorecard for {', '.join(missing)}. Run: uv run card-support train --dataset all")
+        payload = {
+            name: json.loads(files[name].read_text(encoding="utf-8"))
+            for name in names
+        }
+        print(json.dumps(payload if len(payload) > 1 else next(iter(payload.values())), indent=2))
 
 
 if __name__ == "__main__":

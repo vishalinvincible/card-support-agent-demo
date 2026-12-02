@@ -47,7 +47,12 @@ def validate_pnl(volume, human_cost, auto_cost, threshold) -> tuple[float, float
     return volume_n, human_n, auto_n, threshold_n
 
 
-def route_stats(rows: list, threshold: float, overrides: dict[str, str] | None = None) -> dict:
+def route_stats(
+    rows: list,
+    threshold: float,
+    overrides: dict[str, str] | None = None,
+    policies: dict | None = None,
+) -> dict:
     if not rows:
         raise ValueError("There are no rows to simulate.")
     contained = 0
@@ -65,6 +70,7 @@ def route_stats(rows: list, threshold: float, overrides: dict[str, str] | None =
             row.text,
             threshold,
             overrides,
+            policies,
         )
         if decision.contained:
             contained += 1
@@ -78,7 +84,7 @@ def route_stats(rows: list, threshold: float, overrides: dict[str, str] | None =
             decision.policy and "freeze_card" in decision.policy.tools and decision.escalated
         ):
             freeze_handoffs += 1
-        if row.true_intent and _row_is_high_risk(row, overrides):
+        if row.true_intent and _row_is_high_risk(row, overrides, policies):
             high_total += 1
             if not decision.escalated:
                 high_miss += 1
@@ -108,10 +114,10 @@ def route_stats(rows: list, threshold: float, overrides: dict[str, str] | None =
     }
 
 
-def _row_is_high_risk(row, overrides: dict[str, str] | None) -> bool:
+def _row_is_high_risk(row, overrides: dict[str, str] | None, policies: dict | None = None) -> bool:
     from card_support.policy import is_high_risk
 
-    return is_high_risk(row.true_intent, overrides)
+    return is_high_risk(row.true_intent, overrides, policies)
 
 
 def annual_savings(monthly_volume: float, human_cost: float, auto_cost: float, containment_rate: float) -> float:
@@ -126,9 +132,10 @@ def project(
     auto_cost: float,
     threshold: float,
     overrides: dict[str, str] | None = None,
+    policies: dict | None = None,
 ) -> dict:
     volume, human, auto, threshold_n = validate_pnl(monthly_volume, human_cost, auto_cost, threshold)
-    stats = route_stats(rows, threshold_n, overrides)
+    stats = route_stats(rows, threshold_n, overrides, policies)
     savings = annual_savings(volume, human, auto, stats["containment_rate"])
     baseline = volume * 12 * human
     with_desk = baseline - savings
@@ -158,6 +165,7 @@ def threshold_curve(
     auto_cost: float,
     selected: float,
     overrides: dict[str, str] | None = None,
+    policies: dict | None = None,
 ) -> list[dict]:
     points = []
     seen = set()
@@ -171,7 +179,7 @@ def threshold_curve(
         points.append(selected_r)
     curve = []
     for point in sorted(points):
-        stats = project(rows, monthly_volume, human_cost, auto_cost, point, overrides)
+        stats = project(rows, monthly_volume, human_cost, auto_cost, point, overrides, policies)
         curve.append(
             {
                 "threshold": point,

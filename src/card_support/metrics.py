@@ -62,14 +62,15 @@ def high_risk_recall(
     rows: list[ScoredRow],
     threshold: float,
     overrides: dict[str, str] | None = None,
+    policies: dict | None = None,
 ) -> dict:
     total = 0
     caught = 0
     for row in rows:
-        if not row.true_intent or not is_high_risk(row.true_intent, overrides):
+        if not row.true_intent or not is_high_risk(row.true_intent, overrides, policies):
             continue
         total += 1
-        decision = decide(row.pred_intent, row.confidence, row.top3, row.text, threshold, overrides)
+        decision = decide(row.pred_intent, row.confidence, row.top3, row.text, threshold, overrides, policies)
         if decision.escalated:
             caught += 1
     return {

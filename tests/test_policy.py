@@ -1,6 +1,12 @@
 """Guardrails that do not depend on the Banking77 weights."""
 
-from card_support.policy import CORE_CARD_INTENTS, HIGH_RISK_INTENTS, POLICIES
+from card_support.policy import (
+    BITEXT_HIGH_RISK_INTENTS,
+    BITEXT_POLICIES,
+    CORE_CARD_INTENTS,
+    HIGH_RISK_INTENTS,
+    POLICIES,
+)
 from card_support.profiles import get_profile
 from card_support.routing import Prediction, decide, resolve_turn
 from card_support.tools import apply_fee_waiver
@@ -15,6 +21,67 @@ def test_every_banking77_intent_is_mapped():
             assert spec.always_escalate
             assert spec.tier == "escalate"
             assert spec.high_risk
+
+
+def test_every_bitext_intent_is_mapped():
+    assert len(BITEXT_POLICIES) == 27
+    assert set(BITEXT_POLICIES).isdisjoint(POLICIES)
+    expected = {
+        "complaint",
+        "payment_issue",
+        "get_refund",
+        "delete_account",
+        "contact_human_agent",
+        "cancel_order",
+        "change_order",
+        "registration_problems",
+    }
+    assert BITEXT_HIGH_RISK_INTENTS == expected
+    for name, spec in BITEXT_POLICIES.items():
+        assert spec.tier in {"auto_resolve", "guardrailed_action", "escalate"}
+        assert spec.summary
+        if spec.high_risk:
+            assert spec.always_escalate
+            assert spec.tier == "escalate"
+
+
+def test_bitext_refund_escalates_and_a_how_to_does_not():
+    refund = decide(
+        "get_refund",
+        0.91,
+        [("get_refund", 0.91), ("check_refund_policy", 0.05)],
+        "how do I get my money back",
+        0.55,
+        None,
+        BITEXT_POLICIES,
+    )
+    assert refund.escalated
+    assert refund.policy.high_risk
+    newsletter = decide(
+        "newsletter_subscription",
+        0.88,
+        [("newsletter_subscription", 0.88)],
+        "how do I unsubscribe from the newsletter",
+        0.55,
+        None,
+        BITEXT_POLICIES,
+    )
+    assert newsletter.contained
+    assert newsletter.tier == "auto_resolve"
+
+
+def test_bitext_catalog_still_freezes_a_lost_card_followup():
+    prediction = Prediction("lost_or_stolen_card", 0.93, [("lost_or_stolen_card", 0.93)])
+    result = resolve_turn(
+        prediction,
+        get_profile("ava-rahman"),
+        "yes",
+        0.55,
+        policies=BITEXT_POLICIES,
+        keyword_text="yes The card is lost.",
+    )
+    assert result["escalated"] is True
+    assert any(call["name"] == "freeze_card" and call["output"]["frozen"] for call in result["tool_calls"])
 
 
 def test_low_confidence_escalates_even_for_an_easy_intent():

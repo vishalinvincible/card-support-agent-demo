@@ -76,12 +76,13 @@ def high_risk_runner_up(
     confidence: float,
     top3: list[tuple[str, float]],
     overrides: dict[str, str] | None = None,
+    policies: dict | None = None,
 ) -> str | None:
     """Return a close high-risk alternative, if the top guess is not already that label."""
     for name, prob in top3:
         if name == intent:
             continue
-        if not is_high_risk(name, overrides):
+        if not is_high_risk(name, overrides, policies):
             continue
         if prob < HIGH_RISK_MIN_PROBABILITY:
             continue
@@ -97,11 +98,12 @@ def decide(
     text: str,
     threshold: float,
     overrides: dict[str, str] | None = None,
+    policies: dict | None = None,
 ) -> RouteDecision:
-    policy = policy_for(intent, overrides)
+    policy = policy_for(intent, overrides, policies)
     flags = detect_keywords(text)
     low_confidence = confidence < threshold
-    margin_intent = high_risk_runner_up(intent, confidence, top3, overrides)
+    margin_intent = high_risk_runner_up(intent, confidence, top3, overrides, policies)
 
     reason_codes: list[str] = []
     reasons: list[str] = []
@@ -380,6 +382,7 @@ def resolve_turn(
     prior: dict | None = None,
     context_note: str | None = None,
     keyword_text: str | None = None,
+    policies: dict | None = None,
 ) -> dict:
     route = decide(
         prediction.intent,
@@ -388,6 +391,7 @@ def resolve_turn(
         keyword_text if keyword_text is not None else text,
         threshold,
         overrides,
+        policies,
     )
     policy = route.policy
     assert policy is not None

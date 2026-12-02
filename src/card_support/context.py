@@ -48,7 +48,13 @@ class Followup:
     keyword_suffix: str = ""
 
 
-def interpret_followup(message: str, history: list[dict], prediction=None, threshold: float = 0.55) -> Followup | None:
+def interpret_followup(
+    message: str,
+    history: list[dict],
+    prediction=None,
+    threshold: float = 0.55,
+    policies: dict | None = None,
+) -> Followup | None:
     """Return a routed follow-up when the words are short and the chat explains them."""
     text = (message or "").strip()
     words = _WORD.findall(text)
@@ -59,7 +65,7 @@ def interpret_followup(message: str, history: list[dict], prediction=None, thres
     desired = _desired(text, topics, offers, last_offers)
     if desired is None:
         return None
-    if not _needs_help(prediction, desired.intent, threshold):
+    if not _needs_help(prediction, desired.intent, threshold, policies):
         return None
     return desired
 
@@ -122,7 +128,7 @@ def _collect(history: list[dict]) -> tuple[set[str], set[str]]:
     return topics, offers
 
 
-def _needs_help(prediction, intent: str, threshold: float) -> bool:
+def _needs_help(prediction, intent: str, threshold: float, policies: dict | None = None) -> bool:
     """True when the classifier would miss this turn or send it to the wrong place."""
     if prediction is None:
         return True
@@ -131,7 +137,7 @@ def _needs_help(prediction, intent: str, threshold: float) -> bool:
     for name, prob in prediction.top3:
         if name == prediction.intent:
             continue
-        if not is_high_risk(name):
+        if not is_high_risk(name, None, policies):
             continue
         if prob < HIGH_RISK_MIN_PROBABILITY:
             continue

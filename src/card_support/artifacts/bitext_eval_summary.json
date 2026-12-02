@@ -1,0 +1,68 @@
+{
+  "dataset": "Bitext Customer Support",
+  "dataset_id": "bitext",
+  "attribution": "Bitext Customer Support (bitext/Bitext-customer-support-llm-chatbot-training-dataset), 26,872 customer-support instructions across 27 intents, licensed CDLA-Sharing-1.0. https://huggingface.co/datasets/bitext/Bitext-customer-support-llm-chatbot-training-dataset",
+  "license": "CDLA-Sharing-1.0",
+  "total_rows": 26872,
+  "train_rows": 21497,
+  "test_rows": 5375,
+  "split": "stratified 80/20, random_state=42, fit only on the training rows",
+  "labels": 27,
+  "accuracy": 0.998326,
+  "macro_f1": 0.998329,
+  "brier": 0.002872,
+  "high_risk_recall": 0.999374,
+  "high_risk_support": 1597,
+  "high_risk_caught": 1596,
+  "threshold": 0.55,
+  "temperature": 0.7,
+  "word_features": 3000,
+  "char_features": 4000,
+  "model": "Word and character TF-IDF, L2 logistic regression, temperature scaling",
+  "policy_version": "2026.12.1",
+  "confusion_highlights": [
+    {
+      "true_intent": "get_invoice",
+      "true_title": "Get invoice",
+      "pred_intent": "check_invoice",
+      "pred_title": "Check invoice",
+      "count": 3
+    },
+    {
+      "true_intent": "track_order",
+      "true_title": "Track order",
+      "pred_intent": "change_order",
+      "pred_title": "Change order",
+      "count": 2
+    },
+    {
+      "true_intent": "registration_problems",
+      "true_title": "Registration problems",
+      "pred_intent": "create_account",
+      "pred_title": "Create account",
+      "count": 1
+    },
+    {
+      "true_intent": "check_refund_policy",
+      "true_title": "Check refund policy",
+      "pred_intent": "get_refund",
+      "pred_title": "Get refund",
+      "count": 1
+    },
+    {
+      "true_intent": "create_account",
+      "true_title": "Create account",
+      "pred_intent": "edit_account",
+      "pred_title": "Edit account",
+      "count": 1
+    },
+    {
+      "true_intent": "cancel_order",
+      "true_title": "Cancel order",
+      "pred_intent": "delete_account",
+      "pred_title": "Delete account",
+      "count": 1
+    }
+  ],
+  "trained_at": "2026-12-02T13:24:42+00:00"
+}

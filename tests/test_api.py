@@ -32,6 +32,7 @@ def test_health_and_home_page(client):
     page = client.get("/")
     assert page.status_code == 200
     assert "Card Desk" in page.text
+    assert "Active benchmark" in page.text
     assert "Book a free 20-minute call" in page.text
     assert "\u2014" not in page.text
     assert "\u2013" not in page.text
@@ -227,6 +228,134 @@ def test_custom_train_hot_swap_and_reset(client):
     restored = client.get("/api/eval").json()
     assert restored["dataset_id"] == "banking77"
     assert restored["rows"] == 3080
+
+
+def test_both_builtin_datasets_score_switch_and_keep_upload(client):
+    import json
+
+    banking = client.get("/api/eval?dataset=banking77").json()
+    bitext = client.get("/api/eval?dataset=bitext").json()
+    assert banking["dataset_id"] == "banking77"
+    assert banking["total_rows"] == 13083
+    assert banking["rows"] == 3080
+    assert banking["train_rows"] == 10003
+    assert len(banking["policy"]) == 77
+
+    assert bitext["dataset_id"] == "bitext"
+    assert bitext["total_rows"] >= 20000
+    assert bitext["total_rows"] == 26872
+    assert bitext["rows"] == bitext["test_rows"]
+    assert bitext["train_rows"] + bitext["test_rows"] == bitext["total_rows"]
+    assert bitext["test_rows"] >= 5000
+    assert bitext["license"] == "CDLA-Sharing-1.0"
+    assert bitext["accuracy"] is not None
+    assert bitext["macro_f1"] is not None
+    assert bitext["brier"] is not None
+    assert bitext["high_risk_support"] > 0
+    assert 0 < bitext["high_risk_recall"] <= 1
+    assert len(bitext["policy"]) == 27
+    assert {row["tier"] for row in bitext["policy"]} <= {"auto_resolve", "guardrailed_action", "escalate"}
+    assert any(row["intent"] == "get_refund" and row["high_risk"] for row in bitext["policy"])
+    assert any(row["intent"] == "newsletter_subscription" and row["tier"] == "auto_resolve" for row in bitext["policy"])
+
+    committed = json.loads(
+        (ROOT / "src" / "card_support" / "artifacts" / "bitext_eval_summary.json").read_text(encoding="utf-8")
+    )
+    assert committed["total_rows"] >= 20000
+    assert committed["train_rows"] + committed["test_rows"] == committed["total_rows"]
+    assert abs(bitext["accuracy"] - committed["accuracy"]) < 1e-6
+    assert abs(bitext["high_risk_recall"] - committed["high_risk_recall"]) < 1e-4
+    assert abs(bitext["brier"] - committed["brier"]) < 1e-4
+
+    priced = client.post(
+        "/api/simulate",
+        json={"monthly_volume": 50000, "human_cost": 12, "auto_cost": 0.35, "threshold": 0.55, "dataset": "bitext"},
+    )
+    assert priced.status_code == 200
+    payload = priced.json()
+    assert payload["dataset_id"] == "bitext"
+    assert payload["rows"] == bitext["rows"]
+    assert payload["total_rows"] == 26872
+    assert payload["curve"]
+    assert payload["annual_savings"] > 0
+    assert 0 < payload["containment_rate"] < 1
+    assert payload["high_risk_rows"] > 0
+
+    banking_again = client.post(
+        "/api/simulate",
+        json={"monthly_volume": 50000, "human_cost": 12, "auto_cost": 0.35, "threshold": 0.55, "dataset": "banking77"},
+    )
+    assert banking_again.json()["rows"] == 3080
+    assert banking_again.json()["total_rows"] == 13083
+
+    bootstrap = client.get("/api/bootstrap").json()
+    ids = [item["id"] for item in bootstrap["status"]["datasets"]]
+    assert ids[:2] == ["banking77", "bitext"]
+    bitext_row = next(item for item in bootstrap["status"]["datasets"] if item["id"] == "bitext")
+    assert bitext_row["total_rows"] >= 20000
+    assert bitext_row["test_rows"] == bitext["rows"]
+
+    switched = client.post("/api/benchmark", json={"dataset": "bitext"})
+    assert switched.status_code == 200
+    assert switched.json()["active_benchmark"] == "bitext"
+    assert switched.json()["model_label"] == "Bitext Customer Support"
+    live = client.get("/api/bootstrap").json()
+    assert live["status"]["active_benchmark"] == "bitext"
+    assert len(live["policy"]) == 27
+    sample = next(item for item in live["samples"] if item["intent"] == "get_refund")
+    triage = client.post(
+        "/api/triage",
+        json={"text": sample["text"], "customer_id": "ava-rahman", "threshold": 0.55, "engine": "offline"},
+    )
+    assert triage.status_code == 200
+    body = triage.json()
+    assert body["intent"]["name"] == "get_refund"
+    assert body["escalated"] is True
+    assert body["handoff"]["intent"] == "get_refund"
+
+    stolen = client.post(
+        "/api/triage",
+        json={
+            "text": "Someone stole my card.",
+            "customer_id": "benito-alvarez",
+            "threshold": 0.55,
+            "engine": "offline",
+        },
+    )
+    assert stolen.status_code == 200
+    assert any(call["name"] == "freeze_card" and call["output"]["frozen"] for call in stolen.json()["tool_calls"])
+    pin = client.post(
+        "/api/triage",
+        json={
+            "text": "My PIN is blocked.",
+            "customer_id": "benito-alvarez",
+            "threshold": 0.55,
+            "engine": "offline",
+        },
+    )
+    assert pin.status_code == 200
+    blocked_pin = next(call for call in pin.json()["tool_calls"] if call["name"] == "unblock_pin")
+    assert blocked_pin["output"]["unblocked"] is False
+    assert blocked_pin["output"]["reason"] == "card_frozen"
+
+    back = client.post("/api/benchmark", json={"dataset": "banking77"})
+    assert back.json()["active_benchmark"] == "banking77"
+    declined = client.post(
+        "/api/triage",
+        json={"text": "My credit card was declined.", "customer_id": "chloe-nguyen", "threshold": 0.55, "engine": "offline"},
+    )
+    assert declined.json()["intent"]["name"] == "declined_card_payment"
+
+    uploaded = client.post(
+        "/api/upload/batch",
+        files={"file": ("sample_triage.csv", SAMPLE_TRIAGE.read_bytes(), "text/csv")},
+    )
+    assert uploaded.status_code == 200
+    assert uploaded.json()["total_rows"] == 15
+    reset = client.post("/api/reset")
+    assert reset.json()["active_benchmark"] == "banking77"
+    assert reset.json()["model_custom"] is False
+    assert client.get("/api/eval").json()["dataset_id"] == "banking77"
 
 
 def test_sample_downloads(client):

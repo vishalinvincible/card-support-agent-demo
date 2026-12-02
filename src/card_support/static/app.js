@@ -110,12 +110,13 @@ function renderStatus() {
   row.append(
     el("span", { class: "pill", text: `Model: ${status.model_label}` }),
     el("span", { class: "pill", text: agentLabel() }),
-    el("span", { class: "pill", text: `P&L mix: ${datasetLabel(status.pnl_dataset)}` }),
+    el("span", { class: "pill", text: `P&L mix: ${datasetLabel(state.dataset || status.pnl_dataset)}` }),
   );
-  const local = "Local classifier: Banking77. Guardrails stay on this laptop.";
+  const classifier = status.model_label || "Banking77";
+  const local = `Local classifier: ${classifier}. Guardrails stay on this laptop.`;
   let agentLine = local;
   if (engine && engine.provider === "ollama") {
-    agentLine = `${engine.label}. The Banking77 classifier still monitors every turn on this laptop.`;
+    agentLine = `${engine.label}. The ${classifier} classifier still monitors every turn on this laptop.`;
   } else if (engine && (engine.provider === "openai" || engine.provider === "anthropic")) {
     agentLine = `${engine.label}. The model can choose tools. The fee cap and handoffs stay in server code.`;
   } else if (engine) {
@@ -158,20 +159,67 @@ function renderAgentControls() {
 }
 
 function datasetLabel(id) {
-  const found = state.bootstrap.status.datasets.find((item) => item.id === id);
-  return found ? found.label : "Banking77 test set";
+  const found = datasetById(id);
+  return found ? found.label : "Banking77";
+}
+
+function datasetById(id) {
+  const status = state.bootstrap && state.bootstrap.status;
+  if (!status) return null;
+  return (status.datasets || []).find((item) => item.id === id) || null;
+}
+
+function datasetOptionText(item) {
+  const total = Number(item.total_rows);
+  const holdout = Number(item.test_rows);
+  if (total && holdout && total !== holdout) {
+    return `${item.label} (${total.toLocaleString()} total / ${holdout.toLocaleString()} holdout)`;
+  }
+  return `${item.label} (${Number(item.rows).toLocaleString()} rows)`;
+}
+
+function sizeSentence(item) {
+  if (!item) return "";
+  const total = Number(item.total_rows);
+  const holdout = Number(item.test_rows);
+  const train = Number(item.train_rows);
+  if (total && holdout && total !== holdout) {
+    const trained = train ? ` Trained on ${train.toLocaleString()}.` : "";
+    const license = item.license ? ` ${item.license}.` : "";
+    return `${total.toLocaleString()} total records.${trained} ${holdout.toLocaleString()} holdout rows on this screen.${license}`;
+  }
+  return `${Number(item.rows).toLocaleString()} scored rows.`;
 }
 
 function fillDatasetSelect(select, current) {
   const previous = select.value;
   select.replaceChildren();
   state.bootstrap.status.datasets.forEach((item) => {
-    const option = el("option", { value: item.id, text: `${item.label} (${item.rows.toLocaleString()} rows)` });
-    select.append(option);
+    select.append(el("option", { value: item.id, text: datasetOptionText(item) }));
   });
   const ids = state.bootstrap.status.datasets.map((item) => item.id);
   select.value = ids.includes(current) ? current : ids[0];
   return select.value !== previous;
+}
+
+function fillBenchmarkSelect(current) {
+  const select = $("benchmark");
+  if (!select) return;
+  const items = state.bootstrap.status.benchmarks || state.bootstrap.status.datasets.filter((item) => item.id !== "batch");
+  select.replaceChildren();
+  items.forEach((item) => {
+    select.append(el("option", { value: item.id, text: datasetOptionText(item) }));
+  });
+  const ids = items.map((item) => item.id);
+  const active = state.bootstrap.status.active_benchmark;
+  select.value = ids.includes(current) ? current : (ids.includes(active) ? active : ids[0]);
+  const note = $("benchmark-note");
+  if (note) {
+    const chosen = items.find((item) => item.id === select.value);
+    note.textContent = chosen
+      ? `${sizeSentence(chosen)} Sample queries and the local classifier follow this benchmark. The chat and the Python guardrails stay.`
+      : "";
+  }
 }
 
 function threadFor(id) {
@@ -438,7 +486,13 @@ function renderKpis() {
     ? `${sim.high_risk_missed} of ${sim.high_risk_rows} true high-risk queries would still be contained.`
     : "This mix has no ground-truth high-risk labels.";
   wrap.append(
-    kpi("Projected containment", pct(sim.containment_rate), `${sim.contained.toLocaleString()} of ${sim.rows.toLocaleString()} calls in this mix.`),
+    kpi(
+      "Projected containment",
+      pct(sim.containment_rate),
+      sim.total_rows && Number(sim.total_rows) !== sim.rows
+        ? `${sim.contained.toLocaleString()} of ${sim.rows.toLocaleString()} holdout calls, from ${Number(sim.total_rows).toLocaleString()} total records.`
+        : `${sim.contained.toLocaleString()} of ${sim.rows.toLocaleString()} calls in this mix.`,
+    ),
     kpi(
       "Escalation rate",
       pct(sim.escalation_rate),
@@ -530,9 +584,25 @@ function renderEval() {
   wrap.replaceChildren();
   const score = state.evaluation;
   if (!score) return;
+  const size = $("eval-size");
+  if (size) {
+    const total = Number(score.total_rows);
+    const holdout = Number(score.test_rows || score.rows);
+    const train = Number(score.train_rows);
+    if (total && holdout && total !== holdout) {
+      const trained = train ? ` Trained on ${train.toLocaleString()}.` : "";
+      const license = score.license ? ` ${score.license}.` : "";
+      size.textContent = `${total.toLocaleString()} total records.${trained} ${holdout.toLocaleString()} holdout rows scored here.${license}`;
+    } else {
+      size.textContent = `${Number(score.rows).toLocaleString()} scored rows.`;
+    }
+  }
   $("eval-definition").textContent = `${score.dataset_label}. ${score.scored_by}. ${score.definition}`;
+  const labeled = score.labeled_rows
+    ? `${score.labeled_rows.toLocaleString()} holdout rows${score.total_rows ? ` from ${Number(score.total_rows).toLocaleString()} total` : ""}.`
+    : "No ground-truth intent column.";
   wrap.append(
-    kpi("Overall accuracy", score.accuracy === null ? "n/a" : pct(score.accuracy), score.labeled_rows ? `${score.labeled_rows.toLocaleString()} labeled rows.` : "No ground-truth intent column."),
+    kpi("Overall accuracy", score.accuracy === null ? "n/a" : pct(score.accuracy), labeled),
     kpi("Macro F1", score.macro_f1 === null ? "n/a" : score.macro_f1.toFixed(3), "Equal weight per intent."),
     kpi("High-risk handoff recall", score.high_risk_recall === null ? "n/a" : pct(score.high_risk_recall), score.high_risk_support ? `${score.high_risk_caught} of ${score.high_risk_support} caught at ${pct(score.threshold)}.` : "No high-risk labels in this set."),
     kpi("Brier score", score.brier === null ? "n/a" : score.brier.toFixed(3), "Lower means the probabilities are better calibrated."),
@@ -562,17 +632,40 @@ function renderEval() {
   tableHost.append(table);
 }
 
+function activePolicy() {
+  const score = state.evaluation;
+  if (score && score.dataset_id === selectedDataset("eval") && Array.isArray(score.policy)) {
+    return { rows: score.policy, meta: score.policy_meta || {} };
+  }
+  return {
+    rows: state.bootstrap.policy,
+    meta: {
+      intent_count: state.bootstrap.intent_count,
+      core_count: state.bootstrap.core_card_count,
+      filter_label: "Core card intents only",
+      dataset_label: "Banking77",
+    },
+  };
+}
+
 function renderPolicy() {
+  const source = activePolicy();
   const query = $("policy-filter").value.trim().toLowerCase();
   const coreOnly = $("core-only").checked;
-  const rows = state.bootstrap.policy.filter((row) => {
+  const label = $("core-only-label");
+  if (label) label.textContent = source.meta.filter_label || "Core card intents only";
+  const rows = source.rows.filter((row) => {
     if (coreOnly && !row.core_card) return false;
     if (!query) return true;
     return row.intent.includes(query) || row.title.toLowerCase().includes(query);
   });
+  const coreCount = source.meta.core_count ?? source.rows.filter((row) => row.core_card).length;
+  const intentCount = source.meta.intent_count ?? source.rows.length;
+  const filterName = (source.meta.filter_label || "Filtered intents").replace(/ only$/, "");
+  const datasetName = source.meta.dataset_label || "This dataset";
   $("policy-title").textContent = coreOnly
-    ? `${state.bootstrap.core_card_count} core card intents`
-    : `${state.bootstrap.intent_count} Banking77 intents, plus any custom labels`;
+    ? `${coreCount} ${filterName}`
+    : `${intentCount} ${datasetName} intents`;
   const host = $("policy");
   host.replaceChildren();
   const table = el("table");
@@ -668,9 +761,20 @@ async function refreshNumbers() {
   ]);
   state.simulate = sim;
   state.evaluation = evaluation;
+  const note = $("dataset-note");
+  if (note) {
+    note.textContent = sizeSentence({
+      total_rows: sim.total_rows,
+      test_rows: sim.test_rows,
+      train_rows: sim.train_rows,
+      license: sim.license,
+      rows: sim.rows,
+    });
+  }
   renderKpis();
   renderChart();
   renderEval();
+  renderPolicy();
 }
 
 function scheduleNumbers() {
@@ -807,6 +911,7 @@ async function uploadFile(file) {
     state.evalDataset = state.bootstrap.status.scorecard_dataset;
     fillDatasetSelect($("dataset"), state.dataset);
     fillDatasetSelect($("eval-dataset"), state.evalDataset);
+    fillBenchmarkSelect(state.bootstrap.status.active_benchmark);
     renderStatus();
     renderSamples();
     renderPolicy();
@@ -855,6 +960,23 @@ function bind() {
   slider("human-cost", "humanCost", Number);
   slider("auto-cost", "autoCost", Number);
   slider("threshold", "threshold", Number);
+  $("benchmark").addEventListener("change", () => {
+    clearError();
+    api("/api/benchmark", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dataset: $("benchmark").value }),
+    })
+      .then(() => api("/api/bootstrap"))
+      .then((body) => {
+        state.bootstrap = body;
+        fillBenchmarkSelect(body.status.active_benchmark);
+        renderStatus();
+        renderSamples();
+        if (body.samples[0]) $("query").value = body.samples[0].text;
+      })
+      .catch(showError);
+  });
   $("dataset").addEventListener("change", () => {
     state.dataset = $("dataset").value;
     refreshNumbers().then(renderStatus).catch(showError);
@@ -877,6 +999,7 @@ function bind() {
       state.evalDataset = "banking77";
       fillDatasetSelect($("dataset"), "banking77");
       fillDatasetSelect($("eval-dataset"), "banking77");
+      fillBenchmarkSelect("banking77");
       renderStatus();
       renderSamples();
       renderProfiles();
@@ -932,6 +1055,7 @@ async function boot() {
   }
   fillDatasetSelect($("dataset"), state.dataset);
   fillDatasetSelect($("eval-dataset"), state.evalDataset);
+  fillBenchmarkSelect(state.bootstrap.status.active_benchmark);
   renderStatus();
   renderProfiles();
   renderSamples();
